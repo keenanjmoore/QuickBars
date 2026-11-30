@@ -1205,7 +1205,7 @@ class CameraPipController(
             "small" -> 200 to 112
             "medium" -> 280 to 158
             "large" -> 360 to 202
-            "xl", "extra_large", "xlarge" -> 480 to 270
+            "xl", "extra_large", "xlarge", "x_large" -> 480 to 270
             else -> 280 to 158
         }
 

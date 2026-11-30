@@ -223,7 +223,7 @@ object AppPrefs {
             "small", "sm", "s" -> "small"
             "medium", "med", "m" -> "medium"
             "large", "lg", "l" -> "large"
-            "extra_large", "xlarge", "xl" -> "xl"
+            "extra_large", "xlarge", "x_large", "xl" -> "xl"
             "fullscreen", "full_screen", "full", "fs" -> "fullscreen"
             else -> null
         }
