@@ -30,6 +30,9 @@ object AppPrefs {
     private const val KEY_RT_LATENCY_MODE = "pref_rtsp_latency_mode"
     private const val KEY_HA_DEVICE_ALIAS = "pref_ha_device_alias"
     private const val KEY_DEFAULT_PIP_OPACITY = "pref_default_pip_opacity"
+    private const val KEY_DEFAULT_PIP_SIZE = "pref_default_pip_size"
+    private const val KEY_PIP_PAUSED = "pref_pip_paused"
+    private const val KEY_PIP_SLEEP_UNTIL_MS = "pref_pip_sleep_until_ms"
 
     @Volatile private var cachedVersionCode: Int? = null
 
@@ -213,6 +216,67 @@ object AppPrefs {
             putFloat(KEY_DEFAULT_PIP_OPACITY, clamped)
         }
     }
+
+    fun normalizePipSize(raw: String?): String? {
+        val cleaned = raw?.trim()?.lowercase()?.replace(' ', '_')?.replace('-', '_') ?: return null
+        return when (cleaned) {
+            "small", "sm", "s" -> "small"
+            "medium", "med", "m" -> "medium"
+            "large", "lg", "l" -> "large"
+            "extra_large", "xlarge", "xl" -> "xl"
+            "fullscreen", "full_screen", "full", "fs" -> "fullscreen"
+            else -> null
+        }
+    }
+
+    fun getDefaultPipSize(ctx: Context): String {
+        val stored = ctx.getSharedPreferences(FILE, MODE_PRIVATE).getString(KEY_DEFAULT_PIP_SIZE, "medium")
+        return normalizePipSize(stored) ?: "medium"
+    }
+
+    fun setDefaultPipSize(ctx: Context, size: String) {
+        val norm = normalizePipSize(size) ?: "medium"
+        ctx.getSharedPreferences(FILE, MODE_PRIVATE).edit {
+            putString(KEY_DEFAULT_PIP_SIZE, norm)
+        }
+    }
+
+    fun isPipPaused(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, MODE_PRIVATE).getBoolean(KEY_PIP_PAUSED, false)
+
+    fun setPipPaused(ctx: Context, paused: Boolean) {
+        ctx.getSharedPreferences(FILE, MODE_PRIVATE).edit {
+            putBoolean(KEY_PIP_PAUSED, paused)
+        }
+    }
+
+    fun getPipSleepUntilEpochMs(ctx: Context): Long =
+        ctx.getSharedPreferences(FILE, MODE_PRIVATE).getLong(KEY_PIP_SLEEP_UNTIL_MS, 0L).coerceAtLeast(0L)
+
+    fun setPipSleepUntilEpochMs(ctx: Context, untilMs: Long) {
+        ctx.getSharedPreferences(FILE, MODE_PRIVATE).edit {
+            putLong(KEY_PIP_SLEEP_UNTIL_MS, untilMs.coerceAtLeast(0L))
+        }
+    }
+
+    fun setPipSleepSeconds(ctx: Context, seconds: Int) {
+        val untilMs = if (seconds <= 0) 0L else System.currentTimeMillis() + seconds * 1000L
+        setPipSleepUntilEpochMs(ctx, untilMs)
+    }
+
+    fun getRemainingSleepSeconds(ctx: Context, nowMs: Long = System.currentTimeMillis()): Long {
+        val prefs = ctx.getSharedPreferences(FILE, MODE_PRIVATE)
+        val untilMs = prefs.getLong(KEY_PIP_SLEEP_UNTIL_MS, 0L)
+        if (untilMs <= 0L) return 0L
+        if (untilMs <= nowMs) {
+            prefs.edit { putLong(KEY_PIP_SLEEP_UNTIL_MS, 0L) }
+            return 0L
+        }
+        return (untilMs - nowMs + 999L) / 1000L
+    }
+
+    fun isPipSleepingOrPaused(ctx: Context, nowMs: Long = System.currentTimeMillis()): Boolean =
+        isPipPaused(ctx) || getRemainingSleepSeconds(ctx, nowMs) > 0L
 
     fun isShowToastOnEntityTriggerEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(FILE, MODE_PRIVATE)

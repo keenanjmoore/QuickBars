@@ -111,6 +111,44 @@ class QuickBarsConfigHandler : WsHandler {
             BackgroundHaConnectionManager.applyLiveOpacityToActivePips(norm)
             changed = true
         }
+        val normSize = normalizeSizeConfig(data)
+        if (normSize != null) {
+            AppPrefs.setDefaultPipSize(context, normSize)
+            BackgroundHaConnectionManager.applyLiveSizeToActivePips(normSize)
+            changed = true
+        }
+        var shouldDismissActivePips = false
+        if (data.has("pip_paused")) {
+            val paused = data.optBoolean("pip_paused", false)
+            AppPrefs.setPipPaused(context, paused)
+            if (paused) shouldDismissActivePips = true
+            changed = true
+        } else if (data.has("pip_enabled")) {
+            val enabled = data.optBoolean("pip_enabled", true)
+            AppPrefs.setPipPaused(context, !enabled)
+            if (!enabled) shouldDismissActivePips = true
+            changed = true
+        }
+        if (data.has("sleep_until_epoch_sec") && !data.isNull("sleep_until_epoch_sec")) {
+            val epochSec = data.optLong("sleep_until_epoch_sec", 0L)
+            val untilMs = if (epochSec > 0L) epochSec * 1000L else 0L
+            AppPrefs.setPipSleepUntilEpochMs(context, untilMs)
+            if (untilMs > System.currentTimeMillis()) shouldDismissActivePips = true
+            changed = true
+        } else if (data.has("sleep_seconds") && !data.isNull("sleep_seconds")) {
+            val secs = data.optInt("sleep_seconds", 0)
+            AppPrefs.setPipSleepSeconds(context, secs)
+            if (secs > 0) shouldDismissActivePips = true
+            changed = true
+        } else if (data.has("sleep_minutes") && !data.isNull("sleep_minutes")) {
+            val mins = data.optInt("sleep_minutes", 0)
+            AppPrefs.setPipSleepSeconds(context, mins * 60)
+            if (mins > 0) shouldDismissActivePips = true
+            changed = true
+        }
+        if (shouldDismissActivePips && AppPrefs.isPipSleepingOrPaused(context)) {
+            BackgroundHaConnectionManager.handleRemoteFocus("close_all")
+        }
 
         if (changed) {
             Log.i(TAG, "Applied remote config update from HA: $data")
@@ -125,6 +163,14 @@ class QuickBarsConfigHandler : WsHandler {
                 data.has("opacity") -> data.optDouble("opacity", Double.NaN)
                 else -> Double.NaN
             }
+        }
+
+        fun normalizeSizeConfig(data: JSONObject): String? {
+            for (key in listOf("default_size", "pip_size", "size")) {
+                if (!data.has(key) || data.isNull(key)) continue
+                AppPrefs.normalizePipSize(data.optString(key, ""))?.let { return it }
+            }
+            return null
         }
     }
 }

@@ -27,7 +27,12 @@ class QuickBarsNotifyHandler : dev.trooped.tvquickbars.ha.ws.WsHandler {
         }
 
         val prio = data.optString("priority", "normal").lowercase()
-        val bypassAll = data.optBoolean("force", false) ||
+        val force = data.optBoolean("force", false)
+        if (!force && AppPrefs.isPipSleepingOrPaused(context)) {
+            Log.i(TAG, "Notification suppressed by Popup Sleep/Off state")
+            return
+        }
+        val bypassAll = force ||
             data.optBoolean("bypass_dnd", false) ||
             prio == "critical"
         val bypassQuietHours = bypassAll || prio == "high"

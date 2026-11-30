@@ -1886,6 +1886,11 @@ class QuickBarService : AccessibilityService(), HomeAssistantListener {
         if (::camera.isInitialized) camera.updateActiveOpacity(opacity)
     }
 
+    @MainThread
+    fun updateActivePipSize(sizeKey: String) {
+        if (::camera.isInitialized) camera.updateActiveSize(sizeKey)
+    }
+
     fun handleCameraRequest(req: CameraRequest) {
         camera.handleRequest(req)
     }

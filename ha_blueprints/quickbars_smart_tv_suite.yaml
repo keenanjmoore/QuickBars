@@ -212,7 +212,15 @@ blueprint:
                 - small
                 - medium
                 - large
+                - xl
                 - fullscreen
+        pip_size_helper:
+          name: Live Pop-Up Size Selector Helper (Optional)
+          description: Select helper (Small, Medium, Large, Extra Large, Fullscreen) overriding Motion PiP Size.
+          default: input_select.quickbars_pip_size
+          selector:
+            entity:
+              domain: input_select
         doorbell_pip_size:
           name: Doorbell Chime PiP Size
           default: large
@@ -221,6 +229,7 @@ blueprint:
               options:
                 - medium
                 - large
+                - xl
                 - fullscreen
         aspect_ratio:
           name: Aspect Ratio
@@ -557,6 +566,13 @@ blueprint:
             entity:
               multiple: true
               domain: input_number
+        size_sync_entities:
+          name: Select Helpers (Pop-Up Size) to Watch for Sync
+          default: []
+          selector:
+            entity:
+              multiple: true
+              domain: input_select
         enable_ambient_dimming:
           name: Enable Night / Playback Ambient Opacity Dimming
           description: Automatically dims pip_opacity after sunset or during playback, restoring daytime opacity at sunrise/stop.
@@ -735,6 +751,9 @@ triggers:
   - trigger: state
     entity_id: !input opacity_sync_entities
     id: opacity_sync
+  - trigger: state
+    entity_id: !input size_sync_entities
+    id: size_sync
   - trigger: sun
     event: sunset
     id: ambient_sunset
@@ -803,6 +822,11 @@ actions:
       excluded_ids: !input excluded_app_ids
       motion_size: !input pip_size
       chime_size: !input doorbell_pip_size
+      size_helper: !input pip_size_helper
+      helper_size: >
+        {% set raw_sz = states(size_helper) | string | trim | lower | replace(' ', '_') | replace('-', '_') if (size_helper | string | trim | length > 0) else '' %}
+        {% set sz_map = {'small': 'small', 'medium': 'medium', 'large': 'large', 'extra_large': 'xl', 'xlarge': 'xl', 'xl': 'xl', 'fullscreen': 'fullscreen'} %}
+        {{ sz_map.get(raw_sz, '') }}
       motion_border: !input border_color
       chime_border: !input doorbell_border_color
       pkg_border: !input package_border_color
@@ -998,7 +1022,9 @@ actions:
                   {% endif %}
                 {% endif %}
                 {{ ns.ids }}
-              eff_size: "{{ chime_size if is_chime else motion_size }}"
+              eff_size: "{{ helper_size if (helper_size | length > 0) else (chime_size if is_chime else motion_size) }}"
+              eff_quad_size: "{{ helper_size if (helper_size in ['small', 'medium', 'large', 'xl', 'fullscreen']) else 'large' }}"
+              eff_split_size: "{{ 'large' if helper_size == 'fullscreen' else (helper_size if (helper_size | length > 0) else 'small') }}"
               eff_border: >
                 {% if is_chime %}
                   {{ chime_border }}
@@ -1038,7 +1064,7 @@ actions:
                       rtsp_url: "rtsp://{{ go2rtc_host }}/{{ quad_stream }}"
                       position: top_right
                       slot: "TOP_RIGHT"
-                      size: large
+                      size: "{{ eff_quad_size }}"
                       aspect_ratio: !input aspect_ratio
                       auto_hide: "{{ [eff_auto_hide | int, 45] | max }}"
                       show_title: !input show_title
@@ -1094,7 +1120,7 @@ actions:
                       layout: side_by_side
                       position: top_right
                       slot: "TOP_RIGHT"
-                      size: small
+                      size: "{{ eff_split_size }}"
                       camera_title: "2-Cam Split Dock"
                       auto_hide: "{{ [eff_auto_hide | int, 30] | max }}"
                       show_title: !input show_title
@@ -1273,7 +1299,7 @@ actions:
                             snapshot_entity: "{{ eff_snap }}"
                             camera_title: "{{ selected_title }} Live"
                             position: "{{ resolved_corner }}"
-                            size: large
+                            size: "{{ eff_size if (helper_size | length > 0) else 'large' }}"
                             border_color: "{{ eff_border }}"
                             border_width_dp: "{{ border_w | int }}"
                             corner_radius_dp: "{{ corner_r | int }}"
@@ -1296,7 +1322,7 @@ actions:
                             camera_entity: "{{ selected_cam }}"
                             camera_title: "{{ selected_title }} Live"
                             position: "{{ resolved_corner }}"
-                            size: large
+                            size: "{{ eff_size if (helper_size | length > 0) else 'large' }}"
                             border_color: "{{ eff_border }}"
                             border_width_dp: "{{ border_w | int }}"
                             corner_radius_dp: "{{ corner_r | int }}"
@@ -1325,6 +1351,7 @@ actions:
               dnd: "{{ is_state(dnd_helper, 'on') }}"
               auto_dock: "{{ is_state(dock_helper, 'on') }}"
               default_opacity: "{{ eff_opacity | float }}"
+              default_size: "{{ helper_size if (helper_size | length > 0) else motion_size }}"
           - event: quickbars.config
             event_data:
               target_ids: "{{ qh_targets }}"
@@ -1353,6 +1380,17 @@ actions:
                 {% else %}
                   {{ eff_opacity | float }}
                 {% endif %}
+
+      # ── Branch B3: Live Pop-Up Size Sync ────────────────────────────────────
+      - conditions:
+          - condition: trigger
+            id: size_sync
+          - condition: template
+            value_template: "{{ helper_sync_on and (helper_size | length > 0) }}"
+        sequence:
+          - event: quickbars.config
+            event_data:
+              default_size: "{{ helper_size }}"
 
       # ── Branch C: Automatic Cinema DND + Ambient Night/Playback Dimming ─────
       - conditions:

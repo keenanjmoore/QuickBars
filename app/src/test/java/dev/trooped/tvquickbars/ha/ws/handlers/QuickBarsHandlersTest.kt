@@ -7,6 +7,7 @@ import dev.trooped.tvquickbars.ha.ConnectionState
 import dev.trooped.tvquickbars.ha.HomeAssistantClient
 import dev.trooped.tvquickbars.ha.HomeAssistantListener
 import dev.trooped.tvquickbars.ha.ws.HaClientBridge
+import dev.trooped.tvquickbars.persistence.AppPrefs
 import dev.trooped.tvquickbars.utils.AppUpdateManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -168,5 +169,26 @@ class QuickBarsHandlersTest {
         assertEquals(0.20f, CameraPipController.computeInitialAlpha(1.0f, 0.20f, isPinned = false, autoHideTimeout = 25), 0.001f)
         assertEquals(0.65f, CameraPipController.computeInitialAlpha(0.65f, null, isPinned = false, autoHideTimeout = 25), 0.001f)
         assertEquals(1.00f, CameraPipController.computeInitialAlpha(1.0f, 0.20f, isPinned = true, autoHideTimeout = 25), 0.001f)
+    }
+
+    @Test
+    fun pip_size_normalization_and_dimensions_cover_all_presets() {
+        assertEquals("small", AppPrefs.normalizePipSize("Small"))
+        assertEquals("medium", AppPrefs.normalizePipSize("MEDIUM"))
+        assertEquals("large", AppPrefs.normalizePipSize("lg"))
+        assertEquals("xl", AppPrefs.normalizePipSize("Extra Large"))
+        assertEquals("xl", AppPrefs.normalizePipSize("x-large"))
+        assertEquals("fullscreen", AppPrefs.normalizePipSize("Full Screen"))
+        assertNull(AppPrefs.normalizePipSize("invalid_size"))
+
+        assertEquals(200 to 112, CameraPipController.baseDimensionsForSizeKey("small"))
+        assertEquals(280 to 158, CameraPipController.baseDimensionsForSizeKey("medium"))
+        assertEquals(360 to 202, CameraPipController.baseDimensionsForSizeKey("large"))
+        assertEquals(480 to 270, CameraPipController.baseDimensionsForSizeKey("xl"))
+
+        assertEquals("xl", QuickBarsConfigHandler.normalizeSizeConfig(JSONObject().put("default_size", "Extra Large")))
+        assertEquals("large", QuickBarsConfigHandler.normalizeSizeConfig(JSONObject().put("pip_size", "large")))
+        assertEquals("fullscreen", QuickBarsConfigHandler.normalizeSizeConfig(JSONObject().put("size", "fullscreen")))
+        assertNull(QuickBarsConfigHandler.normalizeSizeConfig(JSONObject()))
     }
 }

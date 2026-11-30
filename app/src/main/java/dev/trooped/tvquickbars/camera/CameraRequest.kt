@@ -4,7 +4,7 @@ data class CameraRequest(
     val cameraAlias: String? = null,
     val cameraEntity: String? = null,
     val position: String? = null,         // "top_left" | "top_right" | "bottom_left" | "bottom_right"
-    val size: String? = null,             // "small" | "medium" | "large" | "fullscreen"
+    val size: String? = null,             // "small" | "medium" | "large" | "xl" | "fullscreen"
     val sizePxW: Int? = null,             // custom width in px (if provided)
     val sizePxH: Int? = null,             // custom height in px
     val autoHideSec: Int? = null,         // 0 = never, else seconds
@@ -48,7 +48,10 @@ data class CameraRequest(
     val actions: List<PipAction> = emptyList(),
 
     // ── v1.8.0 Subtitle-Safe Corner Avoidance ───────────
-    val subtitleSafe: Boolean? = null
+    val subtitleSafe: Boolean? = null,
+
+    // ── v1.8.3 Popup Sleep / Force Bypass ───────────────
+    val force: Boolean = false
 ) {
     init {
         require(sizePxW == null || sizePxW > 0) { "sizePxW must be positive" }

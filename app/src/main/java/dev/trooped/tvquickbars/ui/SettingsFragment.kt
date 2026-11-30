@@ -326,6 +326,14 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
     private fun showQuickBarsSuiteControlsDialog(currentVersion: String) {
         val ctx = requireContext()
         val opacityPct = (AppPrefs.getDefaultPipOpacity(ctx) * 100).toInt()
+        val defaultSize = AppPrefs.getDefaultPipSize(ctx)
+        val sleepRemSec = AppPrefs.getRemainingSleepSeconds(ctx)
+        val pipPaused = AppPrefs.isPipPaused(ctx)
+        val popupsStatus = when {
+            sleepRemSec > 0L -> "Sleeping (${(sleepRemSec + 59L) / 60L}m left)"
+            pipPaused -> "Paused / Off"
+            else -> "ON"
+        }
         val dnd = AppPrefs.isDndEnabled(ctx)
         val qh = AppPrefs.isQuietHoursEnabled(ctx)
         val dock = AppPrefs.isAutoDockEnabled(ctx)
@@ -337,6 +345,8 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
 
         val items = arrayOf(
             "Default PiP Opacity: $opacityPct% (Tap to cycle)",
+            "Default PiP Size: ${defaultSize.uppercase()} (Tap to cycle)",
+            "Camera Popups: $popupsStatus (Tap to wake/pause)",
             "Cinema DND: ${if (dnd) "ON" else "OFF"} (Tap to toggle)",
             "Quiet Hours: ${if (qh) "ON" else "OFF"} (Tap to toggle)",
             "Auto-Dock in Video Apps: ${if (dock) "ON" else "OFF"} (Tap to toggle)",
@@ -360,36 +370,58 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
                         Toast.makeText(ctx, "PiP opacity set to ${(next * 100).toInt()}%", Toast.LENGTH_SHORT).show()
                     }
                     1 -> {
+                        val sizeSteps = listOf("small", "medium", "large", "xl", "fullscreen")
+                        val cur = AppPrefs.getDefaultPipSize(ctx)
+                        val next = sizeSteps[(sizeSteps.indexOf(cur) + 1) % sizeSteps.size]
+                        AppPrefs.setDefaultPipSize(ctx, next)
+                        BackgroundHaConnectionManager.applyLiveSizeToActivePips(next)
+                        BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
+                        Toast.makeText(ctx, "Default PiP size: ${next.uppercase()}", Toast.LENGTH_SHORT).show()
+                    }
+                    2 -> {
+                        val currentlySuppressed = AppPrefs.isPipSleepingOrPaused(ctx)
+                        if (currentlySuppressed) {
+                            AppPrefs.setPipPaused(ctx, false)
+                            AppPrefs.setPipSleepUntilEpochMs(ctx, 0L)
+                            Toast.makeText(ctx, "Camera popups resumed", Toast.LENGTH_SHORT).show()
+                        } else {
+                            AppPrefs.setPipPaused(ctx, true)
+                            BackgroundHaConnectionManager.handleRemoteFocus("close_all")
+                            Toast.makeText(ctx, "Camera popups paused", Toast.LENGTH_SHORT).show()
+                        }
+                        BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
+                    }
+                    3 -> {
                         val next = !AppPrefs.isDndEnabled(ctx)
                         AppPrefs.setDndEnabled(ctx, next)
                         BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
                         Toast.makeText(ctx, "Cinema DND: ${if (next) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
                     }
-                    2 -> {
+                    4 -> {
                         val next = !AppPrefs.isQuietHoursEnabled(ctx)
                         AppPrefs.setQuietHoursConfig(ctx, next, AppPrefs.getQuietHoursStartHour(ctx), AppPrefs.getQuietHoursEndHour(ctx))
                         BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
                         Toast.makeText(ctx, "Quiet Hours: ${if (next) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
                     }
-                    3 -> {
+                    5 -> {
                         val next = !AppPrefs.isAutoDockEnabled(ctx)
                         AppPrefs.setAutoDockEnabled(ctx, next)
                         BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
                         Toast.makeText(ctx, "Auto-Dock: ${if (next) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
                     }
-                    4 -> {
+                    6 -> {
                         val next = (AppPrefs.getPipMaxSlots(ctx) % 4) + 1
                         AppPrefs.setPipMaxSlots(ctx, next)
                         BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
                         Toast.makeText(ctx, "Max PiP Slots: $next", Toast.LENGTH_SHORT).show()
                     }
-                    5 -> {
+                    7 -> {
                         BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
                         BackgroundHaConnectionManager.publishDiagnosticsNow(ctx)
                         Toast.makeText(ctx, "Published telemetry & diagnostics to Home Assistant", Toast.LENGTH_SHORT).show()
                     }
-                    6 -> runLocalSelfTest()
-                    7 -> checkAndDownloadReleaseUpdate(currentVersion)
+                    8 -> runLocalSelfTest()
+                    9 -> checkAndDownloadReleaseUpdate(currentVersion)
                 }
             }
             .setNegativeButton("Close", null)

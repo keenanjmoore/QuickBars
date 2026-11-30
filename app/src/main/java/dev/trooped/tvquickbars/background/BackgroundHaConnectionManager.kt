@@ -87,6 +87,7 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
     @Volatile private var lastCameraTitle: String = ""
     @Volatile private var savedEntitiesMgr: SavedEntitiesManager? = null
     @Volatile private var lastPublishedOpacity: Float = -1f
+    @Volatile private var lastAppliedPipSize: String = ""
 
     private var cleanupJob: Job? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -337,6 +338,9 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
             (mi.availMem / (1024L * 1024L)).toInt()
         }.getOrDefault(0)
 
+        val remainingSleepSec = AppPrefs.getRemainingSleepSeconds(ctx)
+        val pipPaused = AppPrefs.isPipPaused(ctx)
+
         val payload = JSONObject().apply {
             put("app_id", AppIdProvider.get(ctx))
             put("device_name", TargetMatcher.getDeviceName(ctx))
@@ -354,6 +358,10 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
             put("default_auto_hide", AppPrefs.getDefaultCameraAutoHideSeconds(ctx))
             put("pip_max_slots", AppPrefs.getPipMaxSlots(ctx))
             put("default_opacity", (AppPrefs.getDefaultPipOpacity(ctx) * 100f).roundToInt() / 100.0)
+            put("default_size", AppPrefs.getDefaultPipSize(ctx))
+            put("pip_paused", pipPaused)
+            put("pip_sleeping", pipPaused || remainingSleepSec > 0L)
+            put("sleep_remaining_sec", remainingSleepSec)
             put("last_camera", lastCameraTitle)
             put("last_ttff_ms", HAStateStore.lastTtffMs)
             put("free_ram_mb", freeRamMb)
@@ -466,6 +474,40 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
             }
         }
 
+        // Sync QuickBars pop-up size selector directly on startup & live changes
+        if (entityId == "input_select.quickbars_pip_size" && ctx != null) {
+            val normSize = AppPrefs.normalizePipSize(newState)
+            if (normSize != null && normSize != lastAppliedPipSize) {
+                lastAppliedPipSize = normSize
+                AppPrefs.setDefaultPipSize(ctx, normSize)
+                applyLiveSizeToActivePips(normSize)
+            }
+        }
+
+        // Sync QuickBars master enable/pause helper directly
+        if (entityId == "input_boolean.quickbars_pip_enabled" && ctx != null) {
+            when (newState.lowercase()) {
+                "on" -> {
+                    val wasSuppressed = AppPrefs.isPipPaused(ctx) || AppPrefs.getRemainingSleepSeconds(ctx) > 0L
+                    AppPrefs.setPipPaused(ctx, false)
+                    AppPrefs.setPipSleepUntilEpochMs(ctx, 0L)
+                    if (wasSuppressed) {
+                        publishTelemetryNow(ctx, trigger = "pip_enabled")
+                    }
+                }
+                "off" -> {
+                    if (AppPrefs.getRemainingSleepSeconds(ctx) == 0L) {
+                        val wasPaused = AppPrefs.isPipPaused(ctx)
+                        AppPrefs.setPipPaused(ctx, true)
+                        handleRemoteFocus("close_all")
+                        if (!wasPaused) {
+                            publishTelemetryNow(ctx, trigger = "pip_disabled")
+                        }
+                    }
+                }
+            }
+        }
+
         // Get current entity from the store (or upsert watched entities seeded by subscribe_entities)
         val cur = HAStateStore.entitiesById.value[entityId]
         if (cur == null) {
@@ -556,6 +598,13 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
         mainHandler.post {
             QuickBarService.serviceInstance?.updateActivePipOpacity(opacity)
             fallbackCamera?.updateActiveOpacity(opacity)
+        }
+    }
+
+    fun applyLiveSizeToActivePips(sizeKey: String) {
+        mainHandler.post {
+            QuickBarService.serviceInstance?.updateActivePipSize(sizeKey)
+            fallbackCamera?.updateActiveSize(sizeKey)
         }
     }
 

@@ -84,7 +84,9 @@ class CameraPipController(
         val openedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
         var autoUnfocusRunnable: Runnable? = null,
         var fadeRunnable: Runnable? = null,
-        var hasRevealedFirstFrame: Boolean = false
+        var hasRevealedFirstFrame: Boolean = false,
+        var baseWidthDp: Int = 280,
+        var baseHeightDp: Int = 158
     ) {
         val spec: CameraPipSpec get() = specState.value
     }
@@ -135,39 +137,49 @@ class CameraPipController(
             ((screenW / density) * 0.90f).roundToInt().coerceIn(320, 3840) to
                 ((screenH / density) * 0.88f).roundToInt().coerceIn(180, 2160)
         } else {
-            when {
-                curSpec.isGroup && curSpec.groupLayout == "side_by_side" -> 280 * 2 + 8 to 158
-                curSpec.isGroup && curSpec.groupSpecs.size > 2 -> 280 * 2 + 8 to 158 * 2 + 8
-                else -> 280 to 158
-            }
+            instance.baseWidthDp to instance.baseHeightDp
         }
-        val toggledSpec = curSpec.copy(
-            isFullscreen = expand,
-            widthDp = nextSize.first,
-            heightDp = nextSize.second
+
+        try {
+            applySpecDimensionsToWindow(instance, nextSize.first, nextSize.second, expand)
+            Log.i(TAG, "TOGGLE_EXPAND_INPLACE slot=${instance.slotKey} fullscreen=$expand")
+        } catch (t: Throwable) {
+            Log.w(TAG, "toggleExpandMostRecentPip failed: ${t.message}")
+        }
+    }
+
+    private fun applySpecDimensionsToWindow(
+        instance: ActivePipInstance,
+        newW: Int,
+        newH: Int,
+        isFs: Boolean
+    ) {
+        if (!isFs) {
+            instance.baseWidthDp = newW
+            instance.baseHeightDp = newH
+        }
+        val updatedSpec = instance.spec.copy(
+            isFullscreen = isFs,
+            widthDp = newW,
+            heightDp = newH
         )
-        instance.specState.value = toggledSpec
+        instance.specState.value = updatedSpec
 
         val lp = instance.layoutParams
         val density = context.resources.displayMetrics.density
         val padPx = (12f * 2f * density).roundToInt()
-        val extraActionsPx = if (toggledSpec.actions.isNotEmpty()) (40f * density).roundToInt() else 0
+        val extraActionsPx = if (updatedSpec.actions.isNotEmpty()) (40f * density).roundToInt() else 0
         val screenW = context.resources.displayMetrics.widthPixels
         val screenH = context.resources.displayMetrics.heightPixels
-        lp.width = ((toggledSpec.widthDp * density).roundToInt() + padPx).coerceAtMost((screenW * 0.95f).toInt())
-        lp.height = ((toggledSpec.heightDp * density).roundToInt() + padPx + extraActionsPx).coerceAtMost((screenH * 0.95f).toInt())
-        lp.gravity = if (expand) Gravity.CENTER else gravityForCorner(toggledSpec.cornerPosition)
-        val mPx = if (expand) 0 else (toggledSpec.marginDp.coerceIn(0, 64) * density).roundToInt()
+        lp.width = ((updatedSpec.widthDp * density).roundToInt() + padPx).coerceAtMost((screenW * 0.95f).toInt())
+        lp.height = ((updatedSpec.heightDp * density).roundToInt() + padPx + extraActionsPx).coerceAtMost((screenH * 0.95f).toInt())
+        lp.gravity = if (isFs) Gravity.CENTER else gravityForCorner(updatedSpec.cornerPosition)
+        val mPx = if (isFs) 0 else (updatedSpec.marginDp.coerceIn(0, 64) * density).roundToInt()
         lp.x = mPx
         lp.y = mPx
 
-        try {
-            if (instance.view.isAttachedToWindow) {
-                windowManager.updateViewLayout(instance.view, lp)
-            }
-            Log.i(TAG, "TOGGLE_EXPAND_INPLACE slot=${instance.slotKey} fullscreen=$expand")
-        } catch (t: Throwable) {
-            Log.w(TAG, "toggleExpandMostRecentPip failed: ${t.message}")
+        if (instance.view.isAttachedToWindow) {
+            windowManager.updateViewLayout(instance.view, lp)
         }
     }
 
@@ -347,6 +359,12 @@ class CameraPipController(
                 }
             }
 
+            // ── Popup Sleep / Off Guard (unless explicitly forced) ───────────────
+            if (!req.force && AppPrefs.isPipSleepingOrPaused(context)) {
+                Log.i(TAG, "Camera PiP suppressed by Popup Sleep/Off state: ${req.cameraEntity ?: req.cameraAlias ?: req.rtspUrl}")
+                return@runOnMain
+            }
+
             // ── DND & Quiet Hours Guard ─────────────────────────────────────────
             val prio = req.priority?.lowercase() ?: "normal"
             val bypassAll = prio == "critical"
@@ -429,7 +447,9 @@ class CameraPipController(
         val defaultCorner = "TOP_RIGHT"
         val corner = mapCornerOverride(req.position) ?: defaultCorner
         val slotKey = req.slot ?: corner
-        val (wDp, hDp) = chooseSize(req, "MEDIUM", isGroup = true, groupCount = subSpecs.size, layout = layout)
+        val defaultSize = AppPrefs.getDefaultPipSize(context)
+        val resolvedSizeKey = AppPrefs.normalizePipSize(req.size) ?: defaultSize
+        val (wDp, hDp) = chooseSize(req, defaultSize, isGroup = true, groupCount = subSpecs.size, layout = layout)
         val autoHide = req.autoHideSec ?: 45
         val title = req.customTitle?.takeIf { !it.isNullish() }?.trim() ?: "Cameras (${subSpecs.size})"
 
@@ -449,6 +469,7 @@ class CameraPipController(
             groupSpecs = subSpecs,
             groupLayout = layout,
             autoCloseOnSleep = req.autoCloseOnSleep ?: true,
+            isFullscreen = resolvedSizeKey == "fullscreen" || layout.equals("fullscreen", ignoreCase = true),
             cid = req.cid,
             actions = req.actions
         )
@@ -597,6 +618,16 @@ class CameraPipController(
                             opacity = spec.opacity,
                             fadeEndOpacity = spec.fadeEndOpacity
                         )
+                        if (spec.widthDp != existing.spec.widthDp ||
+                            spec.heightDp != existing.spec.heightDp ||
+                            spec.isFullscreen != existing.spec.isFullscreen
+                        ) {
+                            runCatching {
+                                applySpecDimensionsToWindow(existing, spec.widthDp, spec.heightDp, spec.isFullscreen)
+                            }.onFailure { t ->
+                                Log.w(TAG, "extend resize failed for slot $slotKey: ${t.message}")
+                            }
+                        }
                         val waitFade = shouldDeferRevealFade(existing.spec)
                         if (existing.hasRevealedFirstFrame || !waitFade) {
                             existing.countdownResetMs.value = System.currentTimeMillis()
@@ -748,6 +779,19 @@ class CameraPipController(
             alpha = computeInitialAlpha(spec.opacity, spec.fadeEndOpacity, spec.isPinned, spec.autoHideTimeout)
         }
 
+        val (initBaseW, initBaseH) = if (!spec.isFullscreen) {
+            spec.widthDp to spec.heightDp
+        } else {
+            val fallbackSize = AppPrefs.getDefaultPipSize(context).let { if (it == "fullscreen") "large" else it }
+            chooseSize(
+                CameraRequest(size = fallbackSize),
+                fallbackSize,
+                isGroup = spec.isGroup,
+                groupCount = spec.groupSpecs.size,
+                layout = spec.groupLayout
+            )
+        }
+
         val instance: ActivePipInstance
         try {
             windowManager.addView(view, params)
@@ -759,7 +803,9 @@ class CameraPipController(
                 lifecycleOwner = lifecycleOwner,
                 hideRunnable = hideRunnable,
                 countdownResetMs = countdownResetMs,
-                openedAtElapsedMs = openedAtElapsedMs
+                openedAtElapsedMs = openedAtElapsedMs,
+                baseWidthDp = initBaseW,
+                baseHeightDp = initBaseH
             )
             activeOverlays[slotKey] = instance
             syncActiveTelemetry()
@@ -832,6 +878,28 @@ class CameraPipController(
             }
         }
         Log.i(TAG, "LIVE_OPACITY alpha=$clamped slots=${activeOverlays.size}")
+    }
+
+    @MainThread
+    fun updateActiveSize(sizeRaw: String): Unit = runOnMain {
+        val norm = AppPrefs.normalizePipSize(sizeRaw) ?: return@runOnMain
+        val isFs = norm == "fullscreen"
+        for ((slotKey, instance) in activeOverlays) {
+            try {
+                val cur = instance.spec
+                val (newW, newH) = chooseSize(
+                    CameraRequest(size = norm),
+                    norm,
+                    isGroup = cur.isGroup,
+                    groupCount = cur.groupSpecs.size,
+                    layout = cur.groupLayout
+                )
+                applySpecDimensionsToWindow(instance, newW, newH, isFs)
+            } catch (t: Throwable) {
+                Log.w(TAG, "updateActiveSize failed for $slotKey: ${t.message}")
+            }
+        }
+        Log.i(TAG, "LIVE_SIZE size=$norm slots=${activeOverlays.size}")
     }
 
     @MainThread
@@ -930,7 +998,8 @@ class CameraPipController(
 
         val entityId = buildRtspEntityId(req.copy(rtspUrl = sanitized))
         val defaultCorner = "TOP_LEFT"
-        val defaultSize = "MEDIUM"
+        val defaultSize = AppPrefs.getDefaultPipSize(context)
+        val resolvedSizeKey = AppPrefs.normalizePipSize(req.size) ?: defaultSize
         val corner = mapCornerOverride(req.position) ?: defaultCorner
         val (wDp, hDp) = chooseSize(req, defaultSize)
         val autoHide = req.autoHideSec ?: AppPrefs.getDefaultCameraAutoHideSeconds(context)
@@ -981,6 +1050,7 @@ class CameraPipController(
                 autoCloseOnSleep = req.autoCloseOnSleep ?: true,
                 snapshotUrl = snapshot,
                 fallbackMjpegUrl = fallbackMjpeg,
+                isFullscreen = resolvedSizeKey == "fullscreen",
                 cid = req.cid,
                 actions = req.actions
             ),
@@ -1012,9 +1082,13 @@ class CameraPipController(
     private fun applyVisualOptions(base: CameraPipSpec, req: CameraRequest): CameraPipSpec {
         val borderColor = req.borderColor?.trim()?.takeIf { it.isNotEmpty() } ?: base.borderColorHex
         val resolvedBorderWidth = (req.borderWidthDp ?: base.borderWidthDp).coerceIn(0, 8)
-        val fullscreen = req.size.equals("fullscreen", ignoreCase = true) ||
-            req.layout.equals("fullscreen", ignoreCase = true) ||
-            base.isFullscreen
+        val reqNormSize = AppPrefs.normalizePipSize(req.size)
+        val fullscreen = when {
+            reqNormSize == "fullscreen" -> true
+            req.layout.equals("fullscreen", ignoreCase = true) -> true
+            reqNormSize != null -> false
+            else -> base.isFullscreen
+        }
         val rawOpacity = req.opacity ?: AppPrefs.getDefaultPipOpacity(context)
         val normOpacity = (if (rawOpacity > 1.0f) rawOpacity / 100.0f else rawOpacity).coerceIn(0.15f, 1.0f)
         val rawFadeEnd = req.fadeEndOpacity ?: base.fadeEndOpacity
@@ -1126,6 +1200,14 @@ class CameraPipController(
 
     internal companion object {
         private val snapshotCache = ConcurrentHashMap<String, Pair<Long, ByteArray>>()
+
+        internal fun baseDimensionsForSizeKey(sizeKey: String): Pair<Int, Int> = when (sizeKey.lowercase()) {
+            "small" -> 200 to 112
+            "medium" -> 280 to 158
+            "large" -> 360 to 202
+            "xl", "extra_large", "xlarge" -> 480 to 270
+            else -> 280 to 158
+        }
 
         internal fun computeFadeAlpha(startAlpha: Float, endAlpha: Float, elapsedMs: Long, durationMs: Long): Float {
             if (durationMs <= 0L) return endAlpha
@@ -1304,7 +1386,10 @@ class CameraPipController(
         }
 
         val defaultCorner = (entity.lastKnownState["pip_corner"] as? String) ?: "TOP_LEFT"
-        val defaultSize = (entity.lastKnownState["pip_size"] as? String) ?: "MEDIUM"
+        val defaultSize = (entity.lastKnownState["pip_size"] as? String) ?: AppPrefs.getDefaultPipSize(context)
+        val resolvedSizeKey = AppPrefs.normalizePipSize(req.size)
+            ?: AppPrefs.normalizePipSize(defaultSize)
+            ?: AppPrefs.getDefaultPipSize(context)
         val defaultTitle = (entity.lastKnownState["show_title"] as? Boolean) ?: false
         val defaultAuto = ((entity.lastKnownState["auto_hide_timeout"] as? Number)?.toInt())
             ?: ((entity.lastKnownState["auto_hide_timeout"] as? String)?.toIntOrNull())
@@ -1363,6 +1448,7 @@ class CameraPipController(
                 autoCloseOnSleep = req.autoCloseOnSleep ?: true,
                 snapshotUrl = snapshotUrl,
                 fallbackMjpegUrl = fallbackMjpeg,
+                isFullscreen = resolvedSizeKey == "fullscreen",
                 cid = req.cid,
                 actions = req.actions
             ),
@@ -1387,10 +1473,14 @@ class CameraPipController(
         layout: String = "grid"
     ): Pair<Int, Int> {
         val density = context.resources.displayMetrics.density
+        val screenW = context.resources.displayMetrics.widthPixels
+        val screenH = context.resources.displayMetrics.heightPixels
 
-        if (req.size.equals("fullscreen", ignoreCase = true) || req.layout.equals("fullscreen", ignoreCase = true)) {
-            val screenW = context.resources.displayMetrics.widthPixels
-            val screenH = context.resources.displayMetrics.heightPixels
+        val resolvedKey = AppPrefs.normalizePipSize(req.size)
+            ?: AppPrefs.normalizePipSize(defaultSize)
+            ?: AppPrefs.getDefaultPipSize(context)
+
+        if (resolvedKey == "fullscreen" || req.layout.equals("fullscreen", ignoreCase = true)) {
             val wDp = ((screenW / density) * 0.90f).roundToInt().coerceIn(320, 3840)
             val hDp = ((screenH / density) * 0.88f).roundToInt().coerceIn(180, 2160)
             return wDp to hDp
@@ -1402,17 +1492,7 @@ class CameraPipController(
             return wDp to hDp
         }
 
-        val rawBase = when (req.size?.lowercase()) {
-            "small" -> 200 to 112
-            "medium" -> 280 to 158
-            "large" -> 360 to 202
-            else -> when (defaultSize.uppercase()) {
-                "SMALL" -> 200 to 112
-                "MEDIUM" -> 280 to 158
-                "LARGE" -> 360 to 202
-                else -> 280 to 158
-            }
-        }
+        val rawBase = baseDimensionsForSizeKey(resolvedKey)
 
         val base = when (req.aspectRatio?.trim()?.lowercase()) {
             "4:3", "4/3" -> rawBase.first to (rawBase.first * 3 / 4)
@@ -1420,24 +1500,38 @@ class CameraPipController(
             else -> rawBase
         }
 
-        if (!isGroup || groupCount <= 1) {
-            return base
-        }
-
-        return when {
-            layout == "side_by_side" || (layout == "auto" && groupCount == 2) -> {
-                (base.first * 2 + 8) to base.second
-            }
-            layout == "stacked" -> {
-                base.first to (base.second * 2 + 8)
-            }
-            else -> {
-                if (groupCount <= 2) {
+        val unClamped = if (!isGroup || groupCount <= 1) {
+            base
+        } else {
+            when {
+                layout == "side_by_side" || (layout == "auto" && groupCount == 2) -> {
                     (base.first * 2 + 8) to base.second
-                } else {
-                    (base.first * 2 + 8) to (base.second * 2 + 8)
+                }
+                layout == "stacked" -> {
+                    base.first to (base.second * 2 + 8)
+                }
+                else -> {
+                    if (groupCount <= 2) {
+                        (base.first * 2 + 8) to base.second
+                    } else {
+                        (base.first * 2 + 8) to (base.second * 2 + 8)
+                    }
                 }
             }
+        }
+
+        val maxW = ((screenW * 0.92f) / density).roundToInt().coerceAtLeast(160)
+        val maxH = ((screenH * 0.88f) / density).roundToInt().coerceAtLeast(90)
+        val scale = minOf(
+            1.0f,
+            maxW.toFloat() / unClamped.first.coerceAtLeast(1),
+            maxH.toFloat() / unClamped.second.coerceAtLeast(1)
+        )
+        return if (scale < 1.0f) {
+            (unClamped.first * scale).roundToInt().coerceAtLeast(120) to
+                (unClamped.second * scale).roundToInt().coerceAtLeast(90)
+        } else {
+            unClamped
         }
     }
 }
