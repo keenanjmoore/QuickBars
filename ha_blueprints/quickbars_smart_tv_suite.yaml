@@ -170,6 +170,12 @@ blueprint:
               app_id: C4C9M9WK
               adb_media_player: media_player.conners_shield_adb
               restart_script: script.restart_quickbars_conners_room
+            - name: Sabrinas Google TV
+              sensor: sensor.quickbars_sabrinas_google_tv
+              online_sensor: binary_sensor.quickbars_sabrinas_google_tv_online
+              app_id: SABRTV01
+              adb_media_player: media_player.sabrina_s_room_google_tv
+              restart_script: script.restart_quickbars_sabrinas_tv
           selector:
             object: {}
         include_dynamic_google_tv:
@@ -617,6 +623,7 @@ blueprint:
           name: Quiet Hours Target App IDs
           default:
             - C4C9M9WK
+            - SABRTV01
           selector:
             object: {}
         quiet_hours_start:

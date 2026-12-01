@@ -138,6 +138,17 @@
             </intent-filter>
         </receiver>
 
+        <!-- Headless ADB provisioning receiver (callable from ADB shell / system only) -->
+        <receiver
+            android:name=".receivers.AdbProvisionReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="dev.trooped.tvquickbars.ADB_PROVISION" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

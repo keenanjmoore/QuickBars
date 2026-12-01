@@ -6,6 +6,7 @@
 
 -keep class dev.trooped.tvquickbars.data.** { *; }
 -keep class dev.trooped.tvquickbars.ha.ws.** { *; }
+-keep class dev.trooped.tvquickbars.receivers.AdbProvisionReceiver { *; }
 -keepclassmembers class dev.trooped.tvquickbars.camera.CameraRequest { *; }
 -keepclassmembers class dev.trooped.tvquickbars.camera.CameraPipSpec { *; }
 -keepclassmembers class dev.trooped.tvquickbars.camera.PipAction { *; }
