@@ -20,5 +20,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "HAQuickBars"
-include(":app")
+include(":app", ":shieldlocator")
  
