@@ -16,8 +16,7 @@
             android:exported="true"
             android:theme="@android:style/Theme.NoDisplay"
             android:excludeFromRecents="true"
-            android:noHistory="true"
-            android:launchMode="singleInstance" />
+            android:noHistory="true" />
         <service
             android:name=".LocateService"
             android:exported="false" />

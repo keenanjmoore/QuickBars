@@ -11,8 +11,24 @@ import android.os.Bundle
 class LocateActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val mode = intent?.getStringExtra("mode")?.lowercase() ?: "start"
-        val mac = intent?.getStringExtra("mac")
+        dispatchLocate(intent)
+        finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        dispatchLocate(intent)
+        finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+
+    private fun dispatchLocate(src: Intent?) {
+        val mode = src?.getStringExtra("mode")?.lowercase() ?: "start"
+        val mac = src?.getStringExtra("mac")
         val svcIntent = Intent(this, LocateService::class.java).apply {
             putExtra("mode", mode)
             if (!mac.isNullOrBlank()) {
@@ -24,8 +40,5 @@ class LocateActivity : Activity() {
         }.onFailure {
             runCatching { startService(svcIntent) }
         }
-        finish()
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0, 0)
     }
 }
