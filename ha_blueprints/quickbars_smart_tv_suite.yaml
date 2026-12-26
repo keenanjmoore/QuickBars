@@ -1,12 +1,12 @@
 blueprint:
-  name: "QuickBars Smart TV Camera & Alert Suite (v1.8)"
+  name: "QuickBars Smart TV Camera & Alert Suite (v1.8.6)"
   description: >
-    All-in-one QuickBars v1.8 Smart TV automation blueprint unifying motion & doorbell camera RTSP/HA-proxy
+    All-in-one QuickBars v1.8.6 Smart TV automation blueprint unifying motion & doorbell camera RTSP/HA-proxy
     PiP pop-ups, snapshot-first frame preloading, non-overlapping corner collision resolution, 2-Cam Split Dock
     & Auto Quad View, awake-only targeting (with Sabrina Google TV fleet support), detection-class accent borders,
     cross-sensor dedup, night/cinema ambient opacity dimming, Guest Privacy Mode, full HUD styling,
     optional in-PiP Doorbell Quick-Action pills, Doorbell Plex auto-pause/resume, Android TV TTS alerts,
-    debounced helper config sync, automatic Cinema DND, Shield offline watchdogs, and post-playback A11y rebind.
+    debounced helper config sync, per-TV Cinema DND, Shield offline watchdogs, and post-playback A11y rebind.
   domain: automation
   source_url: https://github.com/keenanjmoore/QuickBars/blob/main/ha_blueprints/quickbars_smart_tv_suite.yaml
   homeassistant:
@@ -495,6 +495,12 @@ blueprint:
           default: false
           selector:
             boolean: {}
+        suppress_notify_when_pip_opens:
+          name: Suppress Snapshot Card When Live PiP Opens
+          description: Avoids stacking a focus-stealing static snapshot card over an active live PiP on the same trigger.
+          default: true
+          selector:
+            boolean: {}
         notify_trigger_filter:
           name: Snapshot Card Trigger Filter (Optional)
           description: Entity IDs that send actionable snapshot cards (empty = all person/doorbell triggers).
@@ -775,10 +781,15 @@ triggers:
     id: cinema_start
   - trigger: state
     entity_id: !input cinema_media_players
+    attribute: app_id
+    for:
+      minutes: !input cinema_start_delay_minutes
+    id: cinema_app_switch
+  - trigger: state
+    entity_id: !input cinema_media_players
     from: "playing"
     to:
       - idle
-      - paused
       - "off"
       - standby
     for:
@@ -848,16 +859,12 @@ actions:
       fade_enabled: "{{ (fade_helper | string | trim | length > 0) and is_state(fade_helper | string | trim, 'on') }}"
       multi_mode_helper: !input multi_camera_mode_helper
       eff_opacity: >
-        {% if fade_enabled %}
-          1.0
+        {% set raw = states(opacity_helper) %}
+        {% if is_number(raw) %}
+          {% set v = raw | float %}
+          {{ ([([ (v / 100.0 if v > 1.0 else v), 1.0 ] | min), 0.15] | max) | round(2) }}
         {% else %}
-          {% set raw = states(opacity_helper) %}
-          {% if is_number(raw) %}
-            {% set v = raw | float %}
-            {{ ([([ (v / 100.0 if v > 1.0 else v), 1.0 ] | min), 0.20] | max) | round(2) }}
-          {% else %}
-            {{ ([([ (win_opacity | float), 1.0 ] | min), 0.20] | max) | round(2) }}
-          {% endif %}
+          {{ ([([ (win_opacity | float), 1.0 ] | min), 0.15] | max) | round(2) }}
         {% endif %}
       eff_fade_end: "{{ (([([ (fade_end_pct | float(20)), 100 ] | min), 15] | max) / 100.0) | round(2) if fade_enabled else '' }}"
       edge_margin: !input margin_dp
@@ -876,6 +883,7 @@ actions:
       enable_pip_pills: !input enable_doorbell_pip_actions
       pip_pill_1_lbl: !input doorbell_pip_action_1_label
       enable_notify: !input enable_snapshot_notify
+      suppress_notify_pip: !input suppress_notify_when_pip_opens
       notify_filter: !input notify_trigger_filter
       notify_dur: !input notify_duration
       notify_pos: !input notify_position
@@ -974,7 +982,7 @@ actions:
                                       or (selected_rtsp | length > 0 and info.get('rtsp', '') == selected_rtsp) -%}
                   {%- if not same_feed -%}
                     {%- set s = states[entity] -%}
-                    {%- if s and ((s.state == 'on') or (as_timestamp(now()) - as_timestamp(s.last_changed, 0) < (motion_hide | int))) -%}
+                    {%- if s and (s.state == 'on') -%}
                       {%- set ns.items = ns.items + [info] -%}
                     {%- endif -%}
                   {%- endif -%}
@@ -983,7 +991,24 @@ actions:
               other_occupied: >
                 {%- set ns = namespace(corners=[]) -%}
                 {%- for info in other_active_entries -%}
-                  {%- set ns.corners = ns.corners + [info.get('default_corner', 'top_right')] -%}
+                  {%- set c = info.get('default_corner', 'top_right') -%}
+                  {%- if c not in ns.corners -%}
+                    {%- set ns.corners = ns.corners + [c] -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {%- for item in fleet -%}
+                  {%- if not awake_only_flag or state_attr(item.sensor, 'display_on') == true -%}
+                    {%- set slots = state_attr(item.sensor, 'active_slots') or [] -%}
+                    {%- for slot_entry in slots -%}
+                      {%- set s_str = slot_entry | string -%}
+                      {%- set c_part = s_str.split(':')[0] | trim | lower -%}
+                      {%- set is_self = ((selected_rtsp | length > 0) and (selected_rtsp in s_str))
+                                        or ((selected_cam | length > 0) and (selected_cam in s_str)) -%}
+                      {%- if (not is_self) and (c_part in ['top_right', 'top_left', 'bottom_right', 'bottom_left']) and (c_part not in ns.corners) -%}
+                        {%- set ns.corners = ns.corners + [c_part] -%}
+                      {%- endif -%}
+                    {%- endfor -%}
+                  {%- endif -%}
                 {%- endfor -%}
                 {{ ns.corners }}
               any_tv_has_active_pip: >
@@ -1049,6 +1074,7 @@ actions:
               eff_prio: "{{ chime_prio if is_chime else motion_prio }}"
               eff_snap: "{{ selected_cam if (use_snapshot_first and (selected_cam | length > 0)) else '' }}"
               eff_speak: "{{ speak_txt if (is_chime and (speak_txt | string | trim | length > 0)) else '' }}"
+              will_open_pip: "{{ (selected_rtsp | length > 0) or (selected_cam | length > 0) or use_auto_quad or use_split_dock }}"
               pip_cid: "qb_pip_{{ trig_ent.split('.')[-1] }}_{{ now().timestamp() | int }}"
               pip_actions: >
                 {% if enable_pip_pills and is_chime %}
@@ -1265,6 +1291,7 @@ actions:
                   value_template: >
                     {{ enable_notify
                        and (selected_cam | length > 0)
+                       and (not (suppress_notify_pip and will_open_pip))
                        and ((notify_filter | length == 0) or (trig_ent in notify_filter)) }}
               then:
                 - variables:
@@ -1292,7 +1319,7 @@ actions:
                       event_data:
                         cid: "{{ notif_cid }}"
                   timeout:
-                    seconds: 15
+                    seconds: "{{ [notify_dur | int(10), 5] | max }}"
                   continue_on_timeout: false
                 - choose:
                     - conditions:
@@ -1311,12 +1338,16 @@ actions:
                             border_width_dp: "{{ border_w | int }}"
                             corner_radius_dp: "{{ corner_r | int }}"
                             opacity: "{{ eff_opacity | float }}"
+                            fade_to_opacity: "{{ eff_fade_end }}"
+                            margin_dp: "{{ edge_margin | int }}"
                             show_live_badge: "{{ show_live_flag }}"
                             show_countdown_bar: "{{ show_bar_flag }}"
                             auto_hide: 30
                             mute_audio: "{{ eff_mute }}"
                             rtsp_transport: !input rtsp_transport
                             rtsp_latency: !input rtsp_latency
+                            software_decoder: !input software_decoder
+                            subtitle_safe: "{{ subtitle_safe_flag }}"
                             on_retrigger: extend
                             auto_close_on_sleep: !input auto_close_on_sleep
                     - conditions:
@@ -1334,10 +1365,14 @@ actions:
                             border_width_dp: "{{ border_w | int }}"
                             corner_radius_dp: "{{ corner_r | int }}"
                             opacity: "{{ eff_opacity | float }}"
+                            fade_to_opacity: "{{ eff_fade_end }}"
+                            margin_dp: "{{ edge_margin | int }}"
                             show_live_badge: "{{ show_live_flag }}"
                             show_countdown_bar: "{{ show_bar_flag }}"
                             auto_hide: 30
                             mute_audio: "{{ eff_mute }}"
+                            software_decoder: !input software_decoder
+                            subtitle_safe: "{{ subtitle_safe_flag }}"
                             on_retrigger: extend
                             auto_close_on_sleep: !input auto_close_on_sleep
                     - conditions:
@@ -1383,7 +1418,7 @@ actions:
                 {% set raw = states(opacity_helper) %}
                 {% if is_number(raw) %}
                   {% set v = raw | float %}
-                  {{ ([([ (v / 100.0 if v > 1.0 else v), 1.0 ] | min), 0.25] | max) | round(2) }}
+                  {{ ([([ (v / 100.0 if v > 1.0 else v), 1.0 ] | min), 0.15] | max) | round(2) }}
                 {% else %}
                   {{ eff_opacity | float }}
                 {% endif %}
@@ -1399,49 +1434,73 @@ actions:
             event_data:
               default_size: "{{ helper_size }}"
 
-      # ── Branch C: Automatic Cinema DND + Ambient Night/Playback Dimming ─────
+      # ── Branch C: Per-TV Cinema DND + Ambient Night/Sunrise Opacity Dimming ──
       - conditions:
           - condition: trigger
-            id: cinema_start
+            id:
+              - cinema_start
+              - cinema_app_switch
+          - condition: template
+            value_template: "{{ cinema_dnd_on }}"
         sequence:
+          - variables:
+              cinema_matched_tv: >
+                {% set ns = namespace(found={}) %}
+                {% for item in fleet %}
+                  {% if item.get('adb_media_player', '') == trigger.entity_id %}
+                    {% set ns.found = item %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.found }}
+              cinema_app_active: >
+                {{ is_state(trigger.entity_id, 'playing')
+                   and (state_attr(trigger.entity_id, 'app_id') in cinema_app_list) }}
           - if:
               - condition: template
-                value_template: >
-                  {{ cinema_dnd_on and (state_attr(trigger.entity_id, 'app_id') in cinema_app_list) }}
+                value_template: "{{ (cinema_matched_tv | length > 0) and (cinema_matched_tv.get('app_id', '') | length > 0) }}"
             then:
-              - action: input_boolean.turn_on
-                target:
-                  entity_id: !input cinema_dnd_helper
-          - if:
-              - condition: template
-                value_template: "{{ ambient_dim_on }}"
-            then:
-              - action: input_number.set_value
-                target:
-                  entity_id: !input pip_opacity_helper
-                data:
-                  value: "{{ night_opacity | int }}"
+              - event: quickbars.config
+                event_data:
+                  target_ids:
+                    - "{{ cinema_matched_tv.app_id }}"
+                  dnd: "{{ true if cinema_app_active else is_state(dnd_helper, 'on') }}"
+            else:
+              - if:
+                  - condition: template
+                    value_template: "{{ cinema_app_active }}"
+                then:
+                  - action: input_boolean.turn_on
+                    target:
+                      entity_id: !input cinema_dnd_helper
 
       - conditions:
           - condition: trigger
             id: cinema_stop
+          - condition: template
+            value_template: "{{ cinema_dnd_on }}"
         sequence:
+          - variables:
+              cinema_matched_tv: >
+                {% set ns = namespace(found={}) %}
+                {% for item in fleet %}
+                  {% if item.get('adb_media_player', '') == trigger.entity_id %}
+                    {% set ns.found = item %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.found }}
           - if:
               - condition: template
-                value_template: "{{ cinema_dnd_on }}"
+                value_template: "{{ (cinema_matched_tv | length > 0) and (cinema_matched_tv.get('app_id', '') | length > 0) }}"
             then:
-              - action: input_boolean.turn_off
-                target:
-                  entity_id: !input cinema_dnd_helper
-          - if:
-              - condition: template
-                value_template: "{{ ambient_dim_on and is_state('sun.sun', 'above_horizon') }}"
-            then:
-              - action: input_number.set_value
-                target:
-                  entity_id: !input pip_opacity_helper
-                data:
-                  value: "{{ day_opacity | int }}"
+              - event: quickbars.config
+                event_data:
+                  target_ids:
+                    - "{{ cinema_matched_tv.app_id }}"
+                  dnd: "{{ is_state(dnd_helper, 'on') }}"
+            else:
+              - event: quickbars.config
+                event_data:
+                  dnd: "{{ is_state(dnd_helper, 'on') }}"
 
       - conditions:
           - condition: trigger
@@ -1522,11 +1581,12 @@ actions:
           - variables:
               act_id: "{{ trigger.event.data.get('action_id', '') }}"
               act_entity: "{{ trigger.event.data.get('entity_id', '') or trigger.event.data.get('camera_id', '') }}"
+              act_cam: "{{ trigger.event.data.get('camera_entity', '') }}"
           - if:
               - condition: template
                 value_template: >
                   {{ act_id in ['snooze_15m', 'snooze']
-                     and (act_entity | length > 0)
+                     and ((act_entity | length > 0) or (act_cam | length > 0))
                      and (snooze_ent | string | trim | length > 0) }}
             then:
               - variables:
@@ -1538,11 +1598,41 @@ actions:
                     {% for k, v in cur.items() if (v | float(0)) > now_ts %}
                       {% set pruned.d = dict(pruned.d, **{k: v}) %}
                     {% endfor %}
-                    {% set key_clean = act_entity.split('/')[-1] if act_entity.startswith('rtsp:') else act_entity %}
                     {% set exp = (now_ts + (snooze_mins | int(15) * 60)) | int %}
-                    {{ dict(pruned.d, **{key_clean: exp}) | to_json }}
+                    {% set keys_ns = namespace(keys=[]) %}
+                    {% if act_cam | length > 0 %}
+                      {% set keys_ns.keys = keys_ns.keys + [act_cam] %}
+                    {% endif %}
+                    {% set raw_parts = act_entity[6:].split('+') if act_entity.startswith('group:') else [act_entity] %}
+                    {% for part in raw_parts if part | length > 0 %}
+                      {% if part.startswith('rtsp:alias:') %}
+                        {% set k = part[11:] %}
+                      {% elif part.startswith('rtsp:url:') or part.startswith('rtsp://') %}
+                        {% set k = part.split('/')[-1] %}
+                      {% else %}
+                        {% set k = part %}
+                      {% endif %}
+                      {% if (k | length > 0) and (k not in keys_ns.keys) %}
+                        {% set keys_ns.keys = keys_ns.keys + [k] %}
+                      {% endif %}
+                    {% endfor %}
+                    {% for k in keys_ns.keys %}
+                      {% set pruned.d = dict(pruned.d, **{k: exp}) %}
+                    {% endfor %}
+                    {% set out_ns = namespace(final=pruned.d) %}
+                    {% for _ in range(10) %}
+                      {% if (out_ns.final | to_json | length) > 250 and (out_ns.final | length) > 1 %}
+                        {% set oldest_k = (out_ns.final.items() | sort(attribute='1') | first)[0] %}
+                        {% set tmp = namespace(d={}) %}
+                        {% for k, v in out_ns.final.items() if k != oldest_k %}
+                          {% set tmp.d = dict(tmp.d, **{k: v}) %}
+                        {% endfor %}
+                        {% set out_ns.final = tmp.d %}
+                      {% endif %}
+                    {% endfor %}
+                    {{ out_ns.final | to_json }}
               - action: input_text.set_value
                 target:
                   entity_id: "{{ snooze_ent }}"
                 data:
-                  value: "{{ updated_snooze[:250] }}"
+                  value: "{{ updated_snooze }}"

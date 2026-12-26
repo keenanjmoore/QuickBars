@@ -388,8 +388,11 @@ class QuickBarService : AccessibilityService(), HomeAssistantListener {
         }
     }
 
-    private var lastBackForPipMs: Long = 0L
+    private var backPipLongFired: Boolean = false
+    private var backPipLongPressRunnable: Runnable? = null
     private var swallowBackPipUp: Boolean = false
+    private var swallowLeftPipUp: Boolean = false
+    private var swallowRightPipUp: Boolean = false
     private var swallowMenuPipUp: Boolean = false
 
     fun getCameraController(): CameraPipController? =
@@ -580,6 +583,30 @@ class QuickBarService : AccessibilityService(), HomeAssistantListener {
         val keyCodeRaw = event?.keyCode ?: return super.onKeyEvent(event)
         val keyCode = normalizeConfirm(keyCodeRaw)
 
+        // Complete an in-flight PiP BACK press even if the PiP auto-closed before ACTION_UP
+        if (overlayView == null && swallowBackPipUp && keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP || event.isCanceledCompat()) {
+                backPipLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                backPipLongPressRunnable = null
+                val wasLong = backPipLongFired
+                backPipLongFired = false
+                swallowBackPipUp = false
+                if (!wasLong && !event.isCanceledCompat()) {
+                    if (::camera.isInitialized && camera.isMostRecentExpanded()) {
+                        if (dev.trooped.tvquickbars.persistence.AppPrefs.getDefaultPipSize(this) == "fullscreen") {
+                            camera.dismissMostRecentPip()
+                        } else {
+                            camera.toggleExpandMostRecentPip()
+                        }
+                    } else {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                    }
+                }
+                return true
+            }
+            return true
+        }
+
         // 1) Overlay visible?
         if (overlayView != null && (keyCode == KeyEvent.KEYCODE_BACK || keyCode == overlayOwnerKeyCode)) {
             return handleOverlayWhileVisible(event, keyCode)
@@ -589,23 +616,46 @@ class QuickBarService : AccessibilityService(), HomeAssistantListener {
             restartAutoHide(event)
         } else if (::camera.isInitialized && camera.hasActivePips()) {
             // 1b) Remote-control PiP focus shortcuts when QuickBar drawer is closed:
-            //     - Double-tap BACK (<500ms) dismisses active PiP cleanly
+            //     - When fullscreen: single BACK collapses/dismisses without leaking to background app
+            //     - When corner PiP: hold BACK (450ms) dismisses PiP; short tap dispatches normal BACK
             //     - MENU (if unmapped by TriggerKeys) toggles fullscreen PiP expand
             if (keyCode == KeyEvent.KEYCODE_BACK) {
                 when (event.action) {
                     KeyEvent.ACTION_DOWN -> {
-                        val now = System.currentTimeMillis()
-                        if (now - lastBackForPipMs <= 500L) {
+                        if (event.repeatCount == 0 && !swallowBackPipUp) {
                             swallowBackPipUp = true
-                            lastBackForPipMs = 0L
-                            camera.dismissMostRecentPip()
-                            return true
+                            backPipLongFired = false
+                            backPipLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                            if (!camera.isMostRecentExpanded()) {
+                                val r = Runnable {
+                                    backPipLongPressRunnable = null
+                                    backPipLongFired = true
+                                    camera.dismissMostRecentPip()
+                                }
+                                backPipLongPressRunnable = r
+                                mainHandler.postDelayed(r, 450L)
+                            }
                         }
-                        lastBackForPipMs = now
+                        return true
                     }
                     KeyEvent.ACTION_UP -> {
+                        backPipLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                        backPipLongPressRunnable = null
                         if (swallowBackPipUp) {
                             swallowBackPipUp = false
+                            val wasLong = backPipLongFired
+                            backPipLongFired = false
+                            if (!wasLong && !event.isCanceledCompat()) {
+                                if (camera.isMostRecentExpanded()) {
+                                    if (dev.trooped.tvquickbars.persistence.AppPrefs.getDefaultPipSize(this) == "fullscreen") {
+                                        camera.dismissMostRecentPip()
+                                    } else {
+                                        camera.toggleExpandMostRecentPip()
+                                    }
+                                } else {
+                                    performGlobalAction(GLOBAL_ACTION_BACK)
+                                }
+                            }
                             return true
                         }
                     }
@@ -635,6 +685,26 @@ class QuickBarService : AccessibilityService(), HomeAssistantListener {
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
                         if (event.action == KeyEvent.ACTION_UP) camera.snoozeMostRecentPip()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        when (event.action) {
+                            KeyEvent.ACTION_DOWN -> swallowLeftPipUp = true
+                            KeyEvent.ACTION_UP -> if (swallowLeftPipUp) {
+                                swallowLeftPipUp = false
+                                camera.cycleActivePipCorner()
+                            }
+                        }
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        when (event.action) {
+                            KeyEvent.ACTION_DOWN -> swallowRightPipUp = true
+                            KeyEvent.ACTION_UP -> if (swallowRightPipUp) {
+                                swallowRightPipUp = false
+                                camera.cycleActivePipCorner()
+                            }
+                        }
                         return true
                     }
                     KeyEvent.KEYCODE_VOLUME_MUTE, KeyEvent.KEYCODE_MUTE -> {
@@ -1963,7 +2033,10 @@ class QuickBarService : AccessibilityService(), HomeAssistantListener {
      */
     override fun onDestroy() {
         super.onDestroy()
+        isRunning = false
         serviceInstance = null
+        backPipLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+        backPipLongPressRunnable = null
         serviceScope.cancel()
         if (!BackgroundHaConnectionManager.isRunning()) {
             haClient?.disconnect()

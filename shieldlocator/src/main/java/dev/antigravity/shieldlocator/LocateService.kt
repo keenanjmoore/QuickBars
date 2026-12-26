@@ -80,7 +80,15 @@ class LocateService : Service() {
             .setContentTitle("Remote Locator")
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .build()
-        startForeground(NOTIF_ID, notif)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIF_ID,
+                notif,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            )
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
     }
 
     companion object {
@@ -142,11 +150,16 @@ private class ShieldBleLocator(
 
         val existingGatt = gatt
         val existingOut = outChar
-        if (existingGatt != null && existingOut != null && ready && currentDevice?.address == dev.address) {
-            Log.i(LocateService.TAG, "Reusing warm GATT connection for $modeLabel")
-            sendIdentify(startBeep, "warm")
-            scheduleKeepAliveOrStop(startBeep)
-            return
+        if (existingGatt != null && currentDevice?.address == dev.address) {
+            if (existingOut != null && ready) {
+                Log.i(LocateService.TAG, "Reusing warm GATT connection for $modeLabel")
+                sendIdentify(startBeep, "warm")
+                scheduleKeepAliveOrStop(startBeep)
+                return
+            } else {
+                Log.i(LocateService.TAG, "Updated in-flight GATT target mode=$modeLabel")
+                return
+            }
         }
 
         closeGattOnly()

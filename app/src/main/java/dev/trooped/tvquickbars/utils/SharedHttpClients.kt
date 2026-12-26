@@ -46,4 +46,13 @@ object SharedHttpClients {
             .callTimeout(8, TimeUnit.SECONDS)
             .build()
     }
+
+    /** Client configured for GitHub Release APK OTA downloads. */
+    val apkDownload: OkHttpClient by lazy {
+        base.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(3, TimeUnit.MINUTES)
+            .build()
+    }
 }

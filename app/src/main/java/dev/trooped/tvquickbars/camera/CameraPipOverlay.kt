@@ -90,6 +90,7 @@ fun CameraPipOverlay(
     onClose: () -> Unit = {},
     onActionClick: (PipAction) -> Unit = {},
     onCodecActive: (String?) -> Unit = {},
+    onSnapshotReady: () -> Unit = {},
     onFirstFrameMs: (Long) -> Unit = {},
     onPlaybackError: (String) -> Unit = {}
 ) {
@@ -135,6 +136,7 @@ fun CameraPipOverlay(
                         openedAtElapsedMs = openedAtElapsedMs,
                         onClose = onClose,
                         onCodecActive = onCodecActive,
+                        onSnapshotReady = onSnapshotReady,
                         onFirstFrameMs = onFirstFrameMs,
                         onPlaybackError = onPlaybackError
                     )
@@ -143,6 +145,7 @@ fun CameraPipOverlay(
                         spec = spec,
                         openedAtElapsedMs = openedAtElapsedMs,
                         onCodecActive = onCodecActive,
+                        onSnapshotReady = onSnapshotReady,
                         onFirstFrameMs = onFirstFrameMs,
                         onPlaybackError = onPlaybackError
                     )
@@ -314,6 +317,7 @@ fun MultiCameraPipOverlay(
     openedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
     onClose: () -> Unit = {},
     onCodecActive: (String?) -> Unit = {},
+    onSnapshotReady: () -> Unit = {},
     onFirstFrameMs: (Long) -> Unit = {},
     onPlaybackError: (String) -> Unit = {}
 ) {
@@ -345,6 +349,7 @@ fun MultiCameraPipOverlay(
                                 s.copy(widthDp = perTileW, heightDp = perTileH, isGroup = true),
                                 openedAtElapsedMs = openedAtElapsedMs,
                                 onCodecActive = onCodecActive,
+                                onSnapshotReady = onSnapshotReady,
                                 onFirstFrameMs = onFirstFrameMs,
                                 onPlaybackError = onPlaybackError
                             )
@@ -368,6 +373,7 @@ fun MultiCameraPipOverlay(
                                 s.copy(widthDp = perTileW, heightDp = perTileH, isGroup = true),
                                 openedAtElapsedMs = openedAtElapsedMs,
                                 onCodecActive = onCodecActive,
+                                onSnapshotReady = onSnapshotReady,
                                 onFirstFrameMs = onFirstFrameMs,
                                 onPlaybackError = onPlaybackError
                             )
@@ -393,6 +399,7 @@ fun MultiCameraPipOverlay(
                                     s.copy(widthDp = perTileW, heightDp = perTileH, isGroup = true),
                                     openedAtElapsedMs = openedAtElapsedMs,
                                     onCodecActive = onCodecActive,
+                                    onSnapshotReady = onSnapshotReady,
                                     onFirstFrameMs = onFirstFrameMs,
                                     onPlaybackError = onPlaybackError
                                 )
@@ -421,6 +428,7 @@ fun MultiCameraPipOverlay(
                                         s.copy(widthDp = perTileW, heightDp = perTileH, isGroup = true),
                                         openedAtElapsedMs = openedAtElapsedMs,
                                         onCodecActive = onCodecActive,
+                                        onSnapshotReady = onSnapshotReady,
                                         onFirstFrameMs = onFirstFrameMs,
                                         onPlaybackError = onPlaybackError
                                     )
@@ -444,6 +452,7 @@ fun MultiCameraPipOverlay(
                                         s.copy(widthDp = perTileW, heightDp = perTileH, isGroup = true),
                                         openedAtElapsedMs = openedAtElapsedMs,
                                         onCodecActive = onCodecActive,
+                                        onSnapshotReady = onSnapshotReady,
                                         onFirstFrameMs = onFirstFrameMs,
                                         onPlaybackError = onPlaybackError
                                     )
@@ -489,6 +498,7 @@ fun SingleCameraFeedView(
     spec: CameraPipSpec,
     openedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
     onCodecActive: (String?) -> Unit = {},
+    onSnapshotReady: () -> Unit = {},
     onFirstFrameMs: (Long) -> Unit = {},
     onPlaybackError: (String) -> Unit = {}
 ) {
@@ -514,15 +524,17 @@ fun SingleCameraFeedView(
                 authToken = spec.authToken,
                 showLiveBadge = spec.showLiveBadge,
                 useSurfaceView = useSurfaceView,
+                aspectRatio = spec.aspectRatio,
                 targetPxW = targetPxW,
                 targetPxH = targetPxH,
                 openedAtElapsedMs = openedAtElapsedMs,
                 canFallbackToMjpeg = !spec.fallbackMjpegUrl.isNullOrBlank(),
                 onFallbackToMjpeg = {
-                    Log.w("SingleCameraFeedView", "RTSP failed 3x for ${spec.entityId}; falling back to HA MJPEG stream")
+                    Log.w("SingleCameraFeedView", "RTSP failed for ${spec.entityId}; falling back to HA MJPEG stream")
                     fallbackToMjpeg = true
                 },
                 onCodecActive = onCodecActive,
+                onSnapshotReady = onSnapshotReady,
                 onFirstFrameMs = onFirstFrameMs,
                 onPlaybackError = onPlaybackError,
                 modifier = Modifier.fillMaxSize()
@@ -622,12 +634,14 @@ private fun CameraRtspView(
     authToken: String? = null,
     showLiveBadge: Boolean = true,
     useSurfaceView: Boolean = false,
+    aspectRatio: String = "auto",
     targetPxW: Int = 560,
     targetPxH: Int = 316,
     openedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
     canFallbackToMjpeg: Boolean = false,
     onFallbackToMjpeg: () -> Unit = {},
     onCodecActive: (String?) -> Unit = {},
+    onSnapshotReady: () -> Unit = {},
     onFirstFrameMs: (Long) -> Unit = {},
     onPlaybackError: (String) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -643,6 +657,13 @@ private fun CameraRtspView(
     var videoW by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(0) }
     var videoH by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(0) }
     val latestOnFirstFrame by rememberUpdatedState(onFirstFrameMs)
+    val latestOnSnapshotReady by rememberUpdatedState(onSnapshotReady)
+
+    LaunchedEffect(showDebug) {
+        if (showDebug) {
+            latestOnSnapshotReady()
+        }
+    }
 
     // Cache-busted snapshot-first fetch (uses prefetched bytes if ready; swaps bitmap on Main thread before recycling)
     LaunchedEffect(snapshotUrl, authToken, targetPxW, targetPxH) {
@@ -679,6 +700,7 @@ private fun CameraRtspView(
             if (prev != null && prev !== decoded && !prev.isRecycled) {
                 prev.recycle()
             }
+            latestOnSnapshotReady()
         }
     }
 
@@ -694,7 +716,7 @@ private fun CameraRtspView(
 
     LaunchedEffect(pendingRetry, retryCount) {
         if (pendingRetry && retryCount in 1..5) {
-            val backoffMs = (1000L shl minOf(retryCount - 1, 3)).coerceAtMost(8000L)
+            val backoffMs = if (retryCount == 1) 500L else (1000L shl minOf(retryCount - 1, 3)).coerceAtMost(8000L)
             delay(backoffMs)
             pendingRetry = false
         }
@@ -805,7 +827,9 @@ private fun CameraRtspView(
                             Log.e("CameraRtspView", "PLAYBACK_ERROR url=$url code=${error.errorCodeName} msg=$cause")
                             onPlaybackError("${error.errorCodeName}: $cause")
 
-                            if (canFallbackToMjpeg && retryCount >= 2) {
+                            val isSdpFormatError = cause.contains("missing attribute fmtp", ignoreCase = true) ||
+                                error.cause is androidx.media3.common.ParserException
+                            if (canFallbackToMjpeg && (isSdpFormatError || retryCount >= 2)) {
                                 onFallbackToMjpeg()
                                 return
                             }
@@ -867,21 +891,27 @@ private fun CameraRtspView(
         label = "snapshotFade"
     )
 
-    Box(modifier = modifier.background(Color.Black)) {
+    val surfaceMod = if (aspectRatio == "auto" && videoW > 0 && videoH > 0) {
+        val vr = videoW.toFloat() / videoH.toFloat()
+        val wr = targetPxW.toFloat() / targetPxH.coerceAtLeast(1).toFloat()
+        if (kotlin.math.abs(vr - wr) > 0.08f) Modifier.aspectRatio(vr) else Modifier.fillMaxSize()
+    } else {
+        Modifier.fillMaxSize()
+    }
+
+    Box(modifier = modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         if (player != null) {
             PlayerSurface(
                 player = player,
                 surfaceType = if (useSurfaceView) SURFACE_TYPE_SURFACE_VIEW else SURFACE_TYPE_TEXTURE_VIEW,
-                modifier = Modifier.fillMaxSize()
+                modifier = surfaceMod
             )
 
             if (snapshotBmp != null && snapshotAlpha > 0.01f) {
                 Image(
                     bitmap = snapshotBmp!!.asImageBitmap(),
                     contentDescription = null,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .alpha(snapshotAlpha),
+                    modifier = surfaceMod.alpha(snapshotAlpha),
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop
                 )
             } else if (!isFirstFrameRendered && snapshotBmp == null && !showDebug) {

@@ -34,6 +34,7 @@ import dev.trooped.tvquickbars.utils.EntityActionExecutor
 import dev.trooped.tvquickbars.utils.EntityStateKeys
 import dev.trooped.tvquickbars.utils.EntityStateUtils
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
@@ -95,6 +96,8 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
     private var fallbackCamera: CameraPipController? = null
     private var fallbackNotifications: NotificationController? = null
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
+    private val reconnectSignal = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var lastDefaultNetwork: Network? = null
 
     fun updateWifiLockForPips(ctx: Context, hasActive: Boolean) {
         try {
@@ -212,6 +215,7 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
         var reconnectCount = 0
         while (running) {
             reconnectCount++
+            reconnectSignal.tryReceive()
             Log.d(TAG, "Connection attempt #$reconnectCount")
 
             // Skip connecting if client is already connected
@@ -432,7 +436,8 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
         cid: String?,
         actionId: String,
         label: String? = null,
-        entityId: String? = null
+        entityId: String? = null,
+        cameraEntity: String? = null
     ) {
         val c = client ?: return
         val data = JSONObject().apply {
@@ -440,6 +445,7 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
             put("action_id", actionId)
             if (!label.isNullOrBlank()) put("label", label)
             if (!entityId.isNullOrBlank()) put("entity_id", entityId)
+            if (!cameraEntity.isNullOrBlank()) put("camera_entity", cameraEntity)
             val myId = AppIdProvider.get(ctx)
             if (myId.isNotBlank()) put("id", myId)
         }
@@ -450,8 +456,9 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
 
     private suspend fun delayWithBackoff() {
         val jitter = Random.nextLong(0, 300)
-        delay(backoffSec * 1000L + jitter)
+        val waitMs = backoffSec * 1000L + jitter
         backoffSec = min(backoffSec * 2, 30)
+        withTimeoutOrNull(waitMs) { reconnectSignal.receive() }
     }
 
     // ——— HomeAssistantListener ———
@@ -465,7 +472,7 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
         if (entityId == "input_number.quickbars_pip_opacity" && ctx != null) {
             val raw = newState.toFloatOrNull()
             if (raw != null && !raw.isNaN()) {
-                val norm = (if (raw > 1.0f) raw / 100.0f else raw).coerceIn(0.25f, 1.0f)
+                val norm = (if (raw > 1.0f) raw / 100.0f else raw).coerceIn(0.15f, 1.0f)
                 if (kotlin.math.abs(norm - lastPublishedOpacity) >= 0.01f) {
                     lastPublishedOpacity = norm
                     AppPrefs.setDefaultPipOpacity(ctx, norm)
@@ -496,7 +503,8 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
                     }
                 }
                 "off" -> {
-                    if (AppPrefs.getRemainingSleepSeconds(ctx) == 0L) {
+                    val sleepMode = HAStateStore.entitiesById.value["input_select.quickbars_sleep_mode"]?.state.orEmpty()
+                    if (!sleepMode.startsWith("Sleep", ignoreCase = true) && AppPrefs.getRemainingSleepSeconds(ctx) == 0L) {
                         val wasPaused = AppPrefs.isPipPaused(ctx)
                         AppPrefs.setPipPaused(ctx, true)
                         handleRemoteFocus("close_all")
@@ -505,6 +513,18 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
                         }
                     }
                 }
+            }
+        }
+
+        if (entityId == "input_boolean.quickbars_cinema_dnd" && ctx != null) {
+            if (newState.equals("on", true) || newState.equals("off", true)) {
+                AppPrefs.setDndEnabled(ctx, newState.equals("on", true))
+            }
+        }
+
+        if (entityId == "input_boolean.quickbars_auto_dock" && ctx != null) {
+            if (newState.equals("on", true) || newState.equals("off", true)) {
+                AppPrefs.setAutoDockEnabled(ctx, newState.equals("on", true))
             }
         }
 
@@ -795,9 +815,22 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
         cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         netCb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                // Nudge the loop to reconnect quickly
+                val prev = lastDefaultNetwork
+                lastDefaultNetwork = network
+                backoffSec = 1
                 scope.launch {
-                    client?.disconnect()
+                    val c = client
+                    if (c == null || !c.isConnected()) {
+                        reconnectSignal.trySend(Unit)
+                    } else if (prev != null && prev != network) {
+                        if (!c.ping()) c.disconnect()
+                    }
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (lastDefaultNetwork == network) {
+                    lastDefaultNetwork = null
                 }
             }
         }
@@ -810,6 +843,7 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
         }
         netCb = null
         cm = null
+        lastDefaultNetwork = null
     }
 
     // Public API for commands from UI:

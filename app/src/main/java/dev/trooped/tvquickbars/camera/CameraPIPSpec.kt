@@ -62,7 +62,8 @@ data class CameraPipSpec(
     val priority: String = "normal",
     val subtitleSafe: Boolean = false,
     val actionsFocused: Boolean = false,
-    val fadeEndOpacity: Float? = null
+    val fadeEndOpacity: Float? = null,
+    val aspectRatio: String = "auto"
 ) : Parcelable {
     constructor(parcel: Parcel) : this(
         url = parcel.readString() ?: "",
@@ -101,7 +102,8 @@ data class CameraPipSpec(
         priority = parcel.readString() ?: "normal",
         subtitleSafe = parcel.readInt() != 0,
         actionsFocused = parcel.readInt() != 0,
-        fadeEndOpacity = parcel.readFloat().let { if (it < 0f) null else it }
+        fadeEndOpacity = parcel.readFloat().let { if (it < 0f) null else it },
+        aspectRatio = parcel.readString() ?: "auto"
     )
 
     override fun writeToParcel(parcel: Parcel, flags: Int) {
@@ -138,6 +140,7 @@ data class CameraPipSpec(
         parcel.writeInt(if (subtitleSafe) 1 else 0)
         parcel.writeInt(if (actionsFocused) 1 else 0)
         parcel.writeFloat(fadeEndOpacity ?: -1f)
+        parcel.writeString(aspectRatio)
     }
 
     override fun describeContents(): Int = 0

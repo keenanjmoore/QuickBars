@@ -218,11 +218,14 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
             val svc = android.content.Intent(ctx, dev.trooped.tvquickbars.services.HAConnectionService::class.java)
 
             if (checked) {
-                // If your service is a ForegroundService, prefer:
-                // androidx.core.content.ContextCompat.startForegroundService(ctx, svc)
-                ctx.startService(svc)
+                try {
+                    androidx.core.content.ContextCompat.startForegroundService(ctx, svc)
+                } catch (_: Throwable) {
+                    BackgroundHaConnectionManager.start(ctx)
+                }
             } else {
                 ctx.stopService(svc)
+                BackgroundHaConnectionManager.stop()
             }
         }
 
@@ -364,17 +367,37 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
                         val steps = listOf(0.50f, 0.65f, 0.80f, 0.90f, 1.00f)
                         val cur = AppPrefs.getDefaultPipOpacity(ctx)
                         val next = steps.firstOrNull { it > cur + 0.04f } ?: steps.first()
+                        val pct = (next * 100).toInt()
                         AppPrefs.setDefaultPipOpacity(ctx, next)
                         BackgroundHaConnectionManager.applyLiveOpacityToActivePips(next)
+                        BackgroundHaConnectionManager.callService(
+                            "input_number",
+                            "set_value",
+                            "input_number.quickbars_pip_opacity",
+                            org.json.JSONObject().put("value", pct)
+                        )
                         BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
-                        Toast.makeText(ctx, "PiP opacity set to ${(next * 100).toInt()}%", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, "PiP opacity set to $pct%", Toast.LENGTH_SHORT).show()
                     }
                     1 -> {
                         val sizeSteps = listOf("small", "medium", "large", "xl", "fullscreen")
                         val cur = AppPrefs.getDefaultPipSize(ctx)
                         val next = sizeSteps[(sizeSteps.indexOf(cur) + 1) % sizeSteps.size]
+                        val haOption = when (next) {
+                            "small" -> "Small"
+                            "medium" -> "Medium"
+                            "large" -> "Large"
+                            "xl" -> "Extra Large"
+                            else -> "Fullscreen"
+                        }
                         AppPrefs.setDefaultPipSize(ctx, next)
                         BackgroundHaConnectionManager.applyLiveSizeToActivePips(next)
+                        BackgroundHaConnectionManager.callService(
+                            "input_select",
+                            "select_option",
+                            "input_select.quickbars_pip_size",
+                            org.json.JSONObject().put("option", haOption)
+                        )
                         BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
                         Toast.makeText(ctx, "Default PiP size: ${next.uppercase()}", Toast.LENGTH_SHORT).show()
                     }
@@ -383,10 +406,20 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
                         if (currentlySuppressed) {
                             AppPrefs.setPipPaused(ctx, false)
                             AppPrefs.setPipSleepUntilEpochMs(ctx, 0L)
+                            BackgroundHaConnectionManager.callService(
+                                "input_boolean",
+                                "turn_on",
+                                "input_boolean.quickbars_pip_enabled"
+                            )
                             Toast.makeText(ctx, "Camera popups resumed", Toast.LENGTH_SHORT).show()
                         } else {
                             AppPrefs.setPipPaused(ctx, true)
                             BackgroundHaConnectionManager.handleRemoteFocus("close_all")
+                            BackgroundHaConnectionManager.callService(
+                                "input_boolean",
+                                "turn_off",
+                                "input_boolean.quickbars_pip_enabled"
+                            )
                             Toast.makeText(ctx, "Camera popups paused", Toast.LENGTH_SHORT).show()
                         }
                         BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
@@ -394,18 +427,33 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
                     3 -> {
                         val next = !AppPrefs.isDndEnabled(ctx)
                         AppPrefs.setDndEnabled(ctx, next)
+                        BackgroundHaConnectionManager.callService(
+                            "input_boolean",
+                            if (next) "turn_on" else "turn_off",
+                            "input_boolean.quickbars_cinema_dnd"
+                        )
                         BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
                         Toast.makeText(ctx, "Cinema DND: ${if (next) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
                     }
                     4 -> {
                         val next = !AppPrefs.isQuietHoursEnabled(ctx)
                         AppPrefs.setQuietHoursConfig(ctx, next, AppPrefs.getQuietHoursStartHour(ctx), AppPrefs.getQuietHoursEndHour(ctx))
+                        BackgroundHaConnectionManager.callService(
+                            "input_boolean",
+                            if (next) "turn_on" else "turn_off",
+                            "input_boolean.quickbars_quiet_hours_bedrooms"
+                        )
                         BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
                         Toast.makeText(ctx, "Quiet Hours: ${if (next) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
                     }
                     5 -> {
                         val next = !AppPrefs.isAutoDockEnabled(ctx)
                         AppPrefs.setAutoDockEnabled(ctx, next)
+                        BackgroundHaConnectionManager.callService(
+                            "input_boolean",
+                            if (next) "turn_on" else "turn_off",
+                            "input_boolean.quickbars_auto_dock"
+                        )
                         BackgroundHaConnectionManager.publishTelemetryNow(ctx, trigger = "settings_ui")
                         Toast.makeText(ctx, "Auto-Dock: ${if (next) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
                     }
@@ -526,7 +574,7 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
                     val outDir = File(ctx.cacheDir, "updates").apply { mkdirs() }
                     val target = File(outDir, "QuickBars-$tagName.apk")
                     val req = Request.Builder().url(apkUrl).build()
-                    SharedHttpClients.mediaFetch.newCall(req).execute().use { resp ->
+                    SharedHttpClients.apkDownload.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@runCatching null
                         resp.body?.byteStream()?.use { input ->
                             target.outputStream().use { output -> input.copyTo(output) }
@@ -661,7 +709,6 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
 
         // Set the server URL and generate QR code
         urlTextView.text = serverUrl
-        tokenHelper = TokenTransferHelper(requireContext())
         qrImageView.setImageBitmap(tokenHelper?.generateQRCode(serverUrl))
 
         // Show the dialog
@@ -671,6 +718,9 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
             .setNegativeButton("Cancel") { dialog, _ ->
                 tokenHelper?.stopServer()
                 dialog.dismiss()
+            }
+            .setOnDismissListener {
+                tokenHelper?.stopServer()
             }
             .show()
 
@@ -870,6 +920,7 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
                             is ValidationResult.Success -> {
                                 loading.dismiss()
                                 SecurePrefsManager.saveHAUrl(requireContext(), userInput)
+                                restartBackgroundConnectionIfActive()
                                 Snackbar.make(requireView(), "Home Assistant URL updated", Snackbar.LENGTH_SHORT).show()
                                 updateUi()
                             }
@@ -891,6 +942,7 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
                             is ValidationResult.Success -> {
                                 loading.dismiss()
                                 SecurePrefsManager.saveHAToken(requireContext(), userInput)
+                                restartBackgroundConnectionIfActive()
                                 Snackbar.make(requireView(), "Token validated and saved!", Snackbar.LENGTH_SHORT).show()
                                 updateUi()
                             }
@@ -961,6 +1013,7 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
                 is ValidationResult.Success -> {
                     // Token works! Save it.
                     SecurePrefsManager.saveHAToken(requireContext(), token)
+                    restartBackgroundConnectionIfActive()
 
                     // Show different success message based on the source (manual vs. QR)
                     if (source == "qr") {
@@ -980,6 +1033,14 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
                     showError(errorInfo.first, errorInfo.second)
                 }
             }
+        }
+    }
+
+    private fun restartBackgroundConnectionIfActive() {
+        val ctx = context?.applicationContext ?: return
+        if (AppPrefs.isPersistentConnectionEnabled(ctx) || BackgroundHaConnectionManager.isRunning()) {
+            BackgroundHaConnectionManager.stop()
+            BackgroundHaConnectionManager.start(ctx)
         }
     }
 

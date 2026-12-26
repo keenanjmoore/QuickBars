@@ -189,7 +189,6 @@ class CameraPipController(
         val lastEntry = activeOverlays.entries.lastOrNull() ?: return@runOnMain
         val oldKey = lastEntry.key
         val instance = lastEntry.value
-        if (instance.spec.isFullscreen) return@runOnMain
         val corners = listOf("TOP_RIGHT", "BOTTOM_RIGHT", "BOTTOM_LEFT", "TOP_LEFT")
         val curIdx = corners.indexOf(instance.spec.cornerPosition).coerceAtLeast(0)
         val nextCorner = (1..corners.size)
@@ -198,9 +197,11 @@ class CameraPipController(
             ?: corners[(curIdx + 1) % corners.size]
 
         val lp = instance.layoutParams
-        lp.gravity = gravityForCorner(nextCorner)
+        if (!instance.spec.isFullscreen) {
+            lp.gravity = gravityForCorner(nextCorner)
+        }
         try {
-            if (instance.view.isAttachedToWindow) {
+            if (!instance.spec.isFullscreen && instance.view.isAttachedToWindow) {
                 windowManager.updateViewLayout(instance.view, lp)
             }
             if (oldKey != nextCorner && !activeOverlays.containsKey(nextCorner)) {
@@ -219,8 +220,11 @@ class CameraPipController(
             } else {
                 instance.specState.value = instance.spec.copy(cornerPosition = nextCorner)
             }
+            if (instance.spec.isFullscreen) {
+                showToast("Corner: ${nextCorner.replace('_', ' ')}")
+            }
             syncActiveTelemetry()
-            Log.i(TAG, "CYCLE_CORNER from=$oldKey to=$nextCorner")
+            Log.i(TAG, "CYCLE_CORNER from=$oldKey to=$nextCorner fullscreen=${instance.spec.isFullscreen}")
         } catch (t: Throwable) {
             Log.w(TAG, "cycleActivePipCorner failed: ${t.message}")
         }
@@ -272,12 +276,17 @@ class CameraPipController(
     fun snoozeMostRecentPip(): Unit = runOnMain {
         val instance = activeOverlays.values.lastOrNull() ?: return@runOnMain
         val entity = instance.spec.entityId
+        val snapCam = instance.spec.snapshotUrl
+            ?.substringAfter("/api/camera_proxy/", "")
+            ?.substringBefore("?")
+            ?.takeIf { it.startsWith("camera.") }
         BackgroundHaConnectionManager.fireQuickbarsAction(
             ctx = context,
             cid = instance.spec.cid ?: entity,
             actionId = "snooze_15m",
             label = instance.spec.title,
-            entityId = entity
+            entityId = entity,
+            cameraEntity = snapCam
         )
         showToast("Snoozed ${instance.spec.title} for 15m")
         hide(instance.slotKey)
@@ -709,12 +718,17 @@ class CameraPipController(
                                         openedAtElapsedMs = openedAtElapsedMs,
                                         onClose = { hide(slotKey) },
                                         onActionClick = { act ->
+                                            val snapCam = curSpec.snapshotUrl
+                                                ?.substringAfter("/api/camera_proxy/", "")
+                                                ?.substringBefore("?")
+                                                ?.takeIf { it.startsWith("camera.") }
                                             BackgroundHaConnectionManager.fireQuickbarsAction(
                                                 context,
                                                 curSpec.cid,
                                                 act.id,
                                                 act.label,
-                                                curSpec.entityId
+                                                curSpec.entityId,
+                                                cameraEntity = snapCam
                                             )
                                             if (act.id.equals("dismiss", ignoreCase = true) ||
                                                 act.id.equals("snooze_15m", ignoreCase = true)
@@ -724,6 +738,9 @@ class CameraPipController(
                                         },
                                         onCodecActive = { codec ->
                                             if (!codec.isNullOrBlank()) activeCodecsBySlot[slotKey] = codec
+                                        },
+                                        onSnapshotReady = {
+                                            handleSnapshotReady(slotKey)
                                         },
                                         onFirstFrameMs = { ttff ->
                                             handleFirstFrameLoaded(slotKey, ttff)
@@ -1108,7 +1125,8 @@ class CameraPipController(
             actions = if (req.actions.isNotEmpty()) req.actions else base.actions,
             priority = req.priority?.lowercase() ?: base.priority,
             subtitleSafe = subSafe,
-            fadeEndOpacity = normFade
+            fadeEndOpacity = normFade,
+            aspectRatio = req.aspectRatio?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: base.aspectRatio
         )
     }
 
@@ -1116,6 +1134,24 @@ class CameraPipController(
         val start = spec.opacity.coerceIn(0.15f, 1.0f)
         val end = spec.fadeEndOpacity?.coerceIn(0.15f, 1.0f) ?: return false
         return !spec.isPinned && spec.autoHideTimeout > 0 && end < start - 0.01f
+    }
+
+    /**
+     * Reveals a deferred-fade PiP window at full `spec.opacity` as soon as its Snapshot-First
+     * frame (or debug fallback) renders, while keeping the full display/fade timer parked until
+     * the live RTSP first frame arrives.
+     */
+    private fun handleSnapshotReady(slotKey: String) = runOnMain {
+        val instance = activeOverlays[slotKey] ?: return@runOnMain
+        if (instance.hasRevealedFirstFrame) return@runOnMain
+        val revealAlpha = instance.spec.opacity.coerceIn(0.15f, 1.0f)
+        if (abs(instance.layoutParams.alpha - revealAlpha) >= 0.01f) {
+            instance.layoutParams.alpha = revealAlpha
+            if (instance.view.isAttachedToWindow) {
+                runCatching { windowManager.updateViewLayout(instance.view, instance.layoutParams) }
+            }
+            Log.i(TAG, "PIP_SNAPSHOT_REVEAL slot=$slotKey alpha=$revealAlpha")
+        }
     }
 
     /**

@@ -208,10 +208,10 @@ object AppPrefs {
     }
 
     fun getDefaultPipOpacity(ctx: Context): Float =
-        ctx.getSharedPreferences(FILE, MODE_PRIVATE).getFloat(KEY_DEFAULT_PIP_OPACITY, 0.95f).coerceIn(0.25f, 1.0f)
+        ctx.getSharedPreferences(FILE, MODE_PRIVATE).getFloat(KEY_DEFAULT_PIP_OPACITY, 0.95f).coerceIn(0.15f, 1.0f)
 
     fun setDefaultPipOpacity(ctx: Context, opacity: Float) {
-        val clamped = opacity.coerceIn(0.25f, 1.0f)
+        val clamped = opacity.coerceIn(0.15f, 1.0f)
         ctx.getSharedPreferences(FILE, MODE_PRIVATE).edit {
             putFloat(KEY_DEFAULT_PIP_OPACITY, clamped)
         }

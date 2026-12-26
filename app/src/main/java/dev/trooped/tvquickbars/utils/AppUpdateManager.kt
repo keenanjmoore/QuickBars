@@ -41,7 +41,13 @@ object AppUpdateManager {
         33 to "1.6.0",
         34 to "1.6.1",
         35 to "1.7.0",
-        36 to "1.8.0"
+        36 to "1.8.0",
+        37 to "1.8.1",
+        38 to "1.8.2",
+        39 to "1.8.3",
+        40 to "1.8.4",
+        41 to "1.8.5",
+        42 to "1.8.6"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -98,6 +104,17 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            42 -> listOf(
+                ChangeItem(
+                    title = "v1.8.6 Stability, Instant Reveal & Remote Ergonomics",
+                    description = "Fixes spurious WebSocket network-callback drops and dead backoff wakeup, reveals Snapshot-First preloads immediately at target opacity, fast-falls back on RTSP fmtp errors, fixes 4:3/1:1 stream aspect ratio, and extends the OTA APK download timeout."
+                ),
+                ChangeItem(
+                    title = "Non-Destructive PiP Hotkeys & Local Helper Sync",
+                    description = "Replaces double-tap BACK with hold-BACK to dismiss corner PiPs without backing out of videos, adds DPAD Left/Right corner cycling in fullscreen, syncs on-TV PiP adjustments back to HA helpers, and hardens ShieldLocator GATT races."
+                )
+            )
+
             36 -> listOf(
                 ChangeItem(
                     title = "v1.8.0 Speed, Memory & Stability",

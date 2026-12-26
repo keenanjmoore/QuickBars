@@ -150,7 +150,9 @@ class QuickBarsHandlersTest {
     @Test
     fun semver_comparison_identifies_v180_newer_than_v170() {
         assertTrue(AppUpdateManager.compareSemVer("v1.8.0", "1.7.0") > 0)
+        assertTrue(AppUpdateManager.compareSemVer("v1.8.6", "1.8.5") > 0)
         assertEquals(0, AppUpdateManager.compareSemVer("v1.8.0", "1.8.0"))
+        assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
     }
 
     @Test
@@ -167,8 +169,12 @@ class QuickBarsHandlersTest {
         assertEquals(0.20f, CameraPipController.computeFadeAlpha(1.0f, 0.20f, 25_000L, 25_000L), 0.001f)
 
         assertEquals(0.20f, CameraPipController.computeInitialAlpha(1.0f, 0.20f, isPinned = false, autoHideTimeout = 25), 0.001f)
+        assertEquals(0.20f, CameraPipController.computeInitialAlpha(0.65f, 0.20f, isPinned = false, autoHideTimeout = 25), 0.001f)
+        assertEquals(0.15f, CameraPipController.computeInitialAlpha(0.15f, null, isPinned = false, autoHideTimeout = 25), 0.001f)
         assertEquals(0.65f, CameraPipController.computeInitialAlpha(0.65f, null, isPinned = false, autoHideTimeout = 25), 0.001f)
         assertEquals(1.00f, CameraPipController.computeInitialAlpha(1.0f, 0.20f, isPinned = true, autoHideTimeout = 25), 0.001f)
+        assertEquals("1.8.5", AppUpdateManager.getVersionName(41))
+        assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
     }
 
     @Test
