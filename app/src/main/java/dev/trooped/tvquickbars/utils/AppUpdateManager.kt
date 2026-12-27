@@ -1,10 +1,15 @@
 package dev.trooped.tvquickbars.utils
 
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import androidx.core.content.FileProvider
 import dev.trooped.tvquickbars.ui.dialog.ChangeItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
 
 data class GitHubReleaseInfo(
     val tagName: String,
@@ -47,7 +52,8 @@ object AppUpdateManager {
         39 to "1.8.3",
         40 to "1.8.4",
         41 to "1.8.5",
-        42 to "1.8.6"
+        42 to "1.8.6",
+        43 to "1.8.7"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -84,7 +90,9 @@ object AppUpdateManager {
                         for (i in 0 until assets.length()) {
                             val asset = assets.optJSONObject(i) ?: continue
                             val name = asset.optString("name", "")
-                            if (name.endsWith(".apk", ignoreCase = true)) {
+                            if (name.endsWith(".apk", ignoreCase = true) &&
+                                !name.contains("shieldlocator", ignoreCase = true)
+                            ) {
                                 apkUrl = asset.optString("browser_download_url", "").takeIf { it.isNotBlank() }
                                 break
                             }
@@ -101,9 +109,59 @@ object AppUpdateManager {
             }.getOrNull()
         }
 
+    /**
+     * Downloads an APK release asset into cache/updates and launches Android's PackageInstaller.
+     * Safe to invoke from both SettingsFragment and background WebSocket OTA handlers.
+     */
+    suspend fun downloadAndLaunchInstall(
+        ctx: Context,
+        apkUrl: String,
+        tagName: String
+    ): File? {
+        val appCtx = ctx.applicationContext
+        val apkFile = withContext(Dispatchers.IO) {
+            runCatching {
+                val outDir = File(appCtx.cacheDir, "updates").apply { mkdirs() }
+                val target = File(outDir, "kjm-Quickbars-$tagName.apk")
+                val req = Request.Builder().url(apkUrl).build()
+                SharedHttpClients.apkDownload.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    resp.body?.byteStream()?.use { input ->
+                        target.outputStream().use { output -> input.copyTo(output) }
+                    } ?: return@runCatching null
+                }
+                target
+            }.onFailure {
+                Log.e("AppUpdateManager", "APK download failed for $apkUrl", it)
+            }.getOrNull()
+        }
+        if (apkFile == null || !apkFile.exists()) return null
+
+        withContext(Dispatchers.Main) {
+            val uri = FileProvider.getUriForFile(appCtx, "${appCtx.packageName}.fileprovider", apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            appCtx.startActivity(installIntent)
+        }
+        return apkFile
+    }
+
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            43 -> listOf(
+                ChangeItem(
+                    title = "kjm Quickbars v1.8.7 Rebrand & Remote OTA",
+                    description = "Rebrands all user-facing screens, notifications, and Home Assistant entities to kjm Quickbars, adds remote Home Assistant WebSocket OTA update triggering (quickbars.update / ota_update), and filters multi-APK releases to prevent installing companion tools by mistake."
+                ),
+                ChangeItem(
+                    title = "Core Stability & Telemetry Fixes",
+                    description = "Fixes NanoHTTPD double URL-decoding during QR setup, isolates notification auto-hide callbacks while raising max duration to 300s, adds total_ram_mb to periodic telemetry heartbeats, and guards Accessibility recovery against sleeping TVs."
+                )
+            )
+
             42 -> listOf(
                 ChangeItem(
                     title = "v1.8.6 Stability, Instant Reveal & Remote Ergonomics",
@@ -139,12 +197,12 @@ object AppUpdateManager {
 
             25 -> listOf(
                 ChangeItem(
-                    title = "QuickBars is now Open-Source!",
-                    description = "You can now find the official GitHub repository at https://github.com/Trooped/QuickBars. Please leave a star, and feel free to explore the code or contribute to the project!"
+                    title = "kjm Quickbars is now Open-Source!",
+                    description = "You can now find the upstream GitHub repository at https://github.com/Trooped/QuickBars. Please leave a star, and feel free to explore the code or contribute to the project!"
                 ),
                 ChangeItem(
                     title = "Home Assistant 2026.3 Compatibility",
-                    description = "Updated light entity controls to handle deprecated features introduced in HA 2026.3. QuickBars now uses kelvin-based values instead of mired-based values for better future-proofing."
+                    description = "Updated light entity controls to handle deprecated features introduced in HA 2026.3. kjm Quickbars now uses kelvin-based values instead of mired-based values for better future-proofing."
                 ),
                 ChangeItem(
                     title = "Light temperature controls bug fix",
@@ -154,7 +212,7 @@ object AppUpdateManager {
 
             24 -> listOf(
                 ChangeItem(
-                    title = "Improved Auto-close Timer for QuickBars",
+                    title = "Improved Auto-close Timer for kjm Quickbars",
                     description = "Now, the timer restarts whenever you click the DPAD keys (arrows or center_dpad/confirm key), while the QuickBar is open."
                 ),
                 ChangeItem(
@@ -165,7 +223,7 @@ object AppUpdateManager {
 
             23 -> listOf(
                 ChangeItem(
-                    title = "Auto-close Timer for QuickBars",
+                    title = "Auto-close Timer for kjm Quickbars",
                     description = "You can now set an auto-close timer per QuickBar inside its settings. Choose between Never (default), 15s, 30s and 60s to automatically close the QuickBar after it’s opened."
                 ),
                 ChangeItem(
@@ -178,7 +236,7 @@ object AppUpdateManager {
                 ),
                 ChangeItem(
                     title = "Global “Show Toast on Entity Triggers”",
-                    description = "New global setting in QuickBars Settings → Advanced Settings: disable all “X triggered” toasts for entities and camera PiP that are activated via Trigger Keys. Error toasts still appear when something goes wrong."
+                    description = "New global setting in kjm Quickbars Settings → Advanced Settings: disable all “X triggered” toasts for entities and camera PiP that are activated via Trigger Keys. Error toasts still appear when something goes wrong."
                 )
             )
 
@@ -189,7 +247,7 @@ object AppUpdateManager {
                 ),
                 ChangeItem(
                     title = "Camera PiP",
-                    description = "Open a camera by entity, QuickBars alias, or RTSP URL. Choose size mode: auto, preset (S/M/L), or custom {w,h}, and place it in any corner. Options include mute audio (RTSP only), auto-hide (0–300s, 0 = never), show/hide or customize the title, and show/hide the toast when toggled. You can also target a specific TV with App ID."
+                    description = "Open a camera by entity, kjm Quickbars alias, or RTSP URL. Choose size mode: auto, preset (S/M/L), or custom {w,h}, and place it in any corner. Options include mute audio (RTSP only), auto-hide (0–300s, 0 = never), show/hide or customize the title, and show/hide the toast when toggled. You can also target a specific TV with App ID."
                 ),
                 ChangeItem(
                     title = "QuickBar Toggle",
@@ -298,7 +356,7 @@ object AppUpdateManager {
                 ),
                 ChangeItem(
                     title = "Bug Fixes",
-                    description = "Scenes now trigger correctly in grid QuickBars. Fixed crashes when setting entity actions and focus problems when editing entity names/ camera alias. Improved action reliability with Background Connection enabled. Addressed bugs with light brightness values (254 as 100%), and allowing http/https in manual setup."
+                    description = "Scenes now trigger correctly in grid kjm Quickbars. Fixed crashes when setting entity actions and focus problems when editing entity names/ camera alias. Improved action reliability with Background Connection enabled. Addressed bugs with light brightness values (254 as 100%), and allowing http/https in manual setup."
                 )
             )
 
@@ -315,7 +373,7 @@ object AppUpdateManager {
                 ),
                 ChangeItem(
                     title = "Manual Backup & Restore (Experimental)",
-                    description = "Create/restore a single JSON file with QuickBars, Trigger Keys, and saved entities (no HA URL/token). Works across devices. Please report results.",
+                    description = "Create/restore a single JSON file with kjm Quickbars, Trigger Keys, and saved entities (no HA URL/token). Works across devices. Please report results.",
                 ),
                 ChangeItem(
                     title = "QuickBar Options",

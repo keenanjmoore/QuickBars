@@ -41,16 +41,12 @@ import dev.trooped.tvquickbars.utils.AppUpdateManager
 import dev.trooped.tvquickbars.utils.DemoModeManager
 import dev.trooped.tvquickbars.utils.PermissionUtils
 import dev.trooped.tvquickbars.utils.PlusStatusManager
-import dev.trooped.tvquickbars.utils.SharedHttpClients
 import dev.trooped.tvquickbars.utils.TokenTransferHelper
 import dev.trooped.tvquickbars.background.BackgroundHaConnectionManager
 import dev.trooped.tvquickbars.background.HAStateStore
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.Request
-import java.io.File
 
 /**
  * SettingsFragment
@@ -172,7 +168,7 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
         rateAppButton.setOnClickListener {
             // Build the dialog first so we can set an OnShowListener before showing
             val dlg = MaterialAlertDialogBuilder(requireContext())
-                .setTitle("Rate & review QuickBars?")
+                .setTitle("Rate & review kjm Quickbars?")
                 .setMessage("This opens Google Play so you can leave a rating or review.")
                 .setNegativeButton("Cancel", null) // Cancel first for DPAD users
                 .setPositiveButton("Open Google Play") { _, _ ->
@@ -360,7 +356,7 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
         )
 
         MaterialAlertDialogBuilder(ctx)
-            .setTitle("QuickBars v1.8 Controls & Diagnostics")
+            .setTitle("kjm Quickbars v1.8 Controls & Diagnostics")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> {
@@ -478,7 +474,7 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
 
     private fun runLocalSelfTest() {
         val ctx = context ?: return
-        Toast.makeText(ctx, "Running QuickBars local self-test…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(ctx, "Running kjm Quickbars local self-test…", Toast.LENGTH_SHORT).show()
         viewLifecycleOwner.lifecycleScope.launch {
             val report = withContext(Dispatchers.IO) {
                 val haUrl = SecurePrefsManager.getHAUrl(ctx)?.trim().orEmpty()
@@ -520,7 +516,7 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
             }
             if (!isAdded) return@launch
             MaterialAlertDialogBuilder(ctx)
-                .setTitle("QuickBars Local Self-Test")
+                .setTitle("kjm Quickbars Local Self-Test")
                 .setMessage(report)
                 .setPositiveButton("OK", null)
                 .show()
@@ -541,7 +537,7 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
             if (cmp <= 0) {
                 MaterialAlertDialogBuilder(ctx)
                     .setTitle("Up to Date")
-                    .setMessage("You are already running QuickBars v$currentVersion (latest: ${release.tagName}).")
+                    .setMessage("You are already running kjm Quickbars v$currentVersion (latest: ${release.tagName}).")
                     .setPositiveButton("OK", null)
                     .show()
                 return@launch
@@ -569,34 +565,15 @@ class SettingsFragment : Fragment(), HomeAssistantListener {
         val ctx = context ?: return
         Toast.makeText(ctx, "Downloading $tagName…", Toast.LENGTH_SHORT).show()
         viewLifecycleOwner.lifecycleScope.launch {
-            val apkFile = withContext(Dispatchers.IO) {
-                runCatching {
-                    val outDir = File(ctx.cacheDir, "updates").apply { mkdirs() }
-                    val target = File(outDir, "QuickBars-$tagName.apk")
-                    val req = Request.Builder().url(apkUrl).build()
-                    SharedHttpClients.apkDownload.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) return@runCatching null
-                        resp.body?.byteStream()?.use { input ->
-                            target.outputStream().use { output -> input.copyTo(output) }
-                        } ?: return@runCatching null
-                    }
-                    target
-                }.getOrNull()
+            val result = runCatching {
+                AppUpdateManager.downloadAndLaunchInstall(ctx, apkUrl, tagName)
             }
             if (!isAdded) return@launch
-            if (apkFile == null || !apkFile.exists()) {
+            val failure = result.exceptionOrNull()
+            if (failure != null) {
+                Toast.makeText(ctx, "Installer launch failed: ${failure.message}", Toast.LENGTH_LONG).show()
+            } else if (result.getOrNull() == null) {
                 Toast.makeText(ctx, "Download failed", Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            try {
-                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", apkFile)
-                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                startActivity(installIntent)
-            } catch (t: Throwable) {
-                Toast.makeText(ctx, "Installer launch failed: ${t.message}", Toast.LENGTH_LONG).show()
             }
         }
     }

@@ -278,7 +278,7 @@ sealed class NavItem(
 ) {
     object QuickBars : NavItem(
         R.id.nav_quickbars,
-        "QuickBars",
+        "kjm Quickbars",
         R.drawable.ic_quickbars,
         { QuickBarsListFragment() }
     )
@@ -495,7 +495,7 @@ fun TVFriendlyNavigation(
                                 Box(contentAlignment = Alignment.Center) {
                                     Image(
                                         painter = painterResource(id = R.mipmap.ic_icon_foreground),
-                                        contentDescription = "QuickBars",
+                                        contentDescription = "kjm Quickbars",
                                         modifier = Modifier
                                             .fillMaxSize()
                                             // Add a graphicsLayer to manually scale the image up
@@ -514,7 +514,7 @@ fun TVFriendlyNavigation(
 
                             Column {
                                 Text(
-                                    text = "QuickBars",
+                                    text = "kjm Quickbars",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -834,7 +834,7 @@ fun QuickBarsDiagCardFull(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("QuickBars Debug", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("kjm Quickbars Debug", fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Divider(color = Color(0x33FFFFFF))
 
             LabelVal("Prefs key") { Mono(quickBarsKey) }

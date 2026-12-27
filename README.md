@@ -1,9 +1,9 @@
 <div align="center">
 
  <a href="https://github.com/Trooped/QuickBars">
-        <img src="assets/icon.svg" alt="QuickBars App Screenshot" width="300"/>
+        <img src="assets/icon.svg" alt="kjm Quickbars App Screenshot" width="300"/>
   </a>
-  <h1>QuickBars for Home Assistant</h1>
+  <h1>kjm Quickbars for Home Assistant</h1>
   
   <p>
     Home Assistant on your Android TV!
@@ -56,14 +56,14 @@
 
 ## :bookmark: Current Version
 
-**Google Play Store:** `v1.3.3`  
-**GitHub Main Branch:** `v1.3.3`  
+**Latest Fork Release:** `v1.8.7` (see [Releases](https://github.com/keenanjmoore/QuickBars/releases))  
+**Google Play Store (Upstream Base):** `v1.3.3`
 
 ## :star2: About the Project
 
 https://github.com/user-attachments/assets/51bb3ac7-a18a-4b1e-9c0f-6ec7e389e779
 
-QuickBars was born out of a simple need: making smart home control accessible on the big screen. Originally developed to help my father interact with Home Assistant via larger, more readable controls, it has grown into a powerful tool downloaded by over 17,000 users worldwide.
+kjm Quickbars (forked from QuickBars) was born out of a simple need: making smart home control accessible on the big screen. Originally developed to help my father interact with Home Assistant via larger, more readable controls, it has grown into a powerful tool downloaded by over 17,000 users worldwide.
 
 It provides a fast, dynamic overlay that works over any app on your TV, ensuring your most-used Home Assistant actions are always just a click or two away.
 

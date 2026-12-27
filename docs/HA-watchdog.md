@@ -1,11 +1,11 @@
-# QuickBars Accessibility Watchdog for Home Assistant
+# kjm Quickbars Accessibility Watchdog for Home Assistant
 
 Android TV and Google TV devices often aggressively terminate background accessibility services during deep sleep or RAM management cycles. This results in two common failure modes: either the system explicitly toggles the accessibility service off, or the service silently crashes in the background while the TV's settings menu deceptively still shows it as "Enabled."
 
 This repository provides a complete Home Assistant watchdog solution that handles both scenarios:
 
 * **Verifies active system bindings** via ADB rather than trusting the Settings menu, allowing it to detect both explicitly disabled toggles and silent background crashes.
-* **Maintains a reliable sensor** in Home Assistant showing whether QuickBars is actively `running` or `dead`.
+* **Maintains a reliable sensor** in Home Assistant showing whether kjm Quickbars is actively `running` or `dead`.
 * **Automatically recovers the service** via a clean ADB restart sequence that works regardless of how the service failed, without disrupting other accessibility tools (like TalkBack or Button Mapper).
 * **Sends mobile alerts** if the service goes offline.
 
@@ -23,14 +23,14 @@ This repository provides a complete Home Assistant watchdog solution that handle
 
 ### Step 1: Create the Polling Automation
 
-This automation pings the TV every minute while it is turned on to verify that Android's accessibility system server maintains an active Binder connection labeled `QuickBars`. Running this first populates the response attribute so downstream helpers immediately work.
+This automation pings the TV every minute while it is turned on to verify that Android's accessibility system server maintains an active Binder connection labeled `kjm Quickbars`. Running this first populates the response attribute so downstream helpers immediately work.
 
 1. Go to **Settings > Automations & scenes** and click **Create Automation**.
 2. Click the three dots (`⋮`) in the top-right corner and select **Edit in YAML**.
 3. Paste the following configuration, replacing `media_player.YOUR_TV_ENTITY` with the ADB entity from earlier:
 
 ```yaml
-alias: "Watchdog: Poll QuickBars Status"
+alias: "Watchdog: Poll kjm Quickbars Status"
 description: "Pings the TV accessibility system server every minute to verify active bindings"
 mode: single
 trigger:
@@ -50,7 +50,7 @@ action:
     target:
       entity_id: media_player.YOUR_TV_ENTITY
     data:
-      command: dumpsys accessibility | grep -A 3 'Bound services:' | grep -q 'label=QuickBars' && echo 'running' || echo 'dead'
+      command: dumpsys accessibility | grep -A 3 'Bound services:' | grep -qE 'label=(kjm Quickbars|QuickBars)' && echo 'running' || echo 'dead'
 ```
 4. Save the automation, click the three dots (`⋮`), and select **Run** once to populate the status immediately.
 
@@ -63,7 +63,7 @@ The polling automation writes its output into the TV entity's `adb_response` att
 1. In Home Assistant, go to **Settings > Devices & Services > Helpers**.
 2. Click **+ Create Helper** and select **Template**, then **Template a sensor**.
 3. Configure the helper:
-   * **Name:** `QuickBars Status`
+   * **Name:** `kjm Quickbars Status`
    * **State template:** Paste the following snippet (replace `media_player.YOUR_TV_ENTITY` with your TV's real entity ID):
 
 ```jinja2
@@ -80,14 +80,14 @@ The polling automation writes its output into the TV entity's `adb_response` att
 
 ### Step 3: Create the Restart Script
 
-This script safely strips `QuickBars` out of the Android TV's enabled services string, waits 2 seconds, and then appends it back to rebind the service without disabling any other accessibility apps.
+This script safely strips `kjm Quickbars` out of the Android TV's enabled services string, waits 2 seconds, and then appends it back to rebind the service without disabling any other accessibility apps.
 
 1. Go to **Settings > Automations & scenes > Scripts** and click **Add Script**.
 2. Click the three dots (`⋮`) in the top-right corner and select **Edit in YAML**.
 3. Paste the following configuration, replacing `media_player.YOUR_TV_ENTITY`:
 
 ```yaml
-alias: "Restart QuickBars Accessibility Service"
+alias: "Restart kjm Quickbars Accessibility Service"
 sequence:
   - action: androidtv.adb_command
     target:
@@ -131,8 +131,8 @@ This automation monitors `sensor.quickbars_status`. If the service stays `dead` 
 3. Paste the following configuration (replace `media_player.YOUR_TV_ENTITY` and adjust `notify.notify` if targeting a specific device):
 
 ```yaml
-alias: "Watchdog: Auto-Restart QuickBars & Notify"
-description: "Automatically restarts QuickBars and sends an alert if the service stays dead for 2 minutes"
+alias: "Watchdog: Auto-Restart kjm Quickbars & Notify"
+description: "Automatically restarts kjm Quickbars and sends an alert if the service stays dead for 2 minutes"
 mode: single
 trigger:
   - platform: state
@@ -148,16 +148,16 @@ action:
   - action: script.restart_quickbars_accessibility_service
   - action: notify.notify
     data:
-      title: "QuickBars Watchdog"
-      message: "QuickBars accessibility service crashed on the TV and was automatically restarted."
+      title: "kjm Quickbars Watchdog"
+      message: "kjm Quickbars accessibility service crashed on the TV and was automatically restarted."
 ```
 4. Save the automation.
 
 ## How to Test
 
-1. Navigate to **Settings > Device Preferences > Accessibility** on your TV and manually toggle QuickBars **Off**.
+1. Navigate to **Settings > Device Preferences > Accessibility** on your TV and manually toggle kjm Quickbars **Off**.
 2. Wait 2 minutes.
 3. Check Home Assistant:
    * `sensor.quickbars_status` will change to `dead`.
    * The restart automation will fire.
-   * QuickBars will turn back **On** automatically on your TV, and the sensor will return to `running`.
+   * kjm Quickbars will turn back **On** automatically on your TV, and the sensor will return to `running`.

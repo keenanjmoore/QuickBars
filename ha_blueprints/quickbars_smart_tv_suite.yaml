@@ -1,7 +1,7 @@
 blueprint:
-  name: "QuickBars Smart TV Camera & Alert Suite (v1.8.6)"
+  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.8.7)"
   description: >
-    All-in-one QuickBars v1.8.6 Smart TV automation blueprint unifying motion & doorbell camera RTSP/HA-proxy
+    All-in-one kjm Quickbars v1.8.7 Smart TV automation blueprint unifying motion & doorbell camera RTSP/HA-proxy
     PiP pop-ups, snapshot-first frame preloading, non-overlapping corner collision resolution, 2-Cam Split Dock
     & Auto Quad View, awake-only targeting (with Sabrina Google TV fleet support), detection-class accent borders,
     cross-sensor dedup, night/cinema ambient opacity dimming, Guest Privacy Mode, full HUD styling,
@@ -149,7 +149,7 @@ blueprint:
           selector:
             boolean: {}
         tv_fleet:
-          name: QuickBars TV Fleet Registry
+          name: kjm Quickbars TV Fleet Registry
           description: List of {name, sensor, app_id, online_sensor, adb_media_player, restart_script} entries.
           default:
             - name: Living Room Shield
@@ -186,7 +186,7 @@ blueprint:
             boolean: {}
         excluded_app_ids:
           name: Excluded App IDs
-          description: Optional list of QuickBars App IDs to skip for camera pop-ups.
+          description: Optional list of kjm Quickbars App IDs to skip for camera pop-ups.
           default: []
           selector:
             object: {}
@@ -203,7 +203,7 @@ blueprint:
           selector:
             object: {}
 
-    # ── 4. PiP Visual Styling & HUD (QuickBars v1.7) ───────────────────────────
+    # ── 4. PiP Visual Styling & HUD (kjm Quickbars v1.8.7) ─────────────────────
     pip_appearance:
       name: "4. PiP Visual Styling & HUD (v1.8)"
       icon: mdi:palette-outline
@@ -1381,7 +1381,7 @@ actions:
                       sequence: !input notify_action_2_actions
 
 
-      # ── Branch B: Sync HA Helpers to QuickBars TV Fleet Over WebSocket ──────
+      # ── Branch B: Sync HA Helpers to kjm Quickbars TV Fleet Over WebSocket ──
       - conditions:
           - condition: trigger
             id: helper_sync
@@ -1545,6 +1545,7 @@ actions:
           - condition: template
             value_template: >
               {{ (matched_tv | length > 0)
+                 and not is_state_attr(matched_tv.get('sensor', ''), 'display_on', false)
                  and not is_state(matched_tv.get('adb_media_player', ''), 'off')
                  and (matched_tv.get('restart_script', '') | length > 0) }}
           - action: script.turn_on
@@ -1556,8 +1557,8 @@ actions:
             then:
               - action: notify.notify
                 data:
-                  title: "QuickBars Watchdog"
-                  message: "QuickBars was offline on {{ matched_tv.get('name', trigger.entity_id) }} and has been automatically restarted."
+                  title: "kjm Quickbars Watchdog"
+                  message: "kjm Quickbars was offline on {{ matched_tv.get('name', trigger.entity_id) }} and has been automatically restarted."
 
       # ── Branch E: Post-Playback AccessibilityService Rebind (Shield Tube) ───
       - conditions:
@@ -1567,6 +1568,7 @@ actions:
             value_template: >
               {{ rebind_on
                  and is_state_attr(rebind_sensor, 'a11y_bound', false)
+                 and not is_state_attr(rebind_sensor, 'display_on', false)
                  and not is_state(rebind_adb, 'off') }}
         sequence:
           - action: script.turn_on

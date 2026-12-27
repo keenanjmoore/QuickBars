@@ -296,7 +296,7 @@ class QuickBarEditorActivity : BaseActivity() {
                         // Show the warning dialog
                         MaterialAlertDialogBuilder(this@QuickBarEditorActivity)
                             .setTitle("Background Connection Required")
-                            .setMessage("Please enable persistent background connection in settings to enable triggering QuickBars from Home Assistant.")
+                            .setMessage("Please enable persistent background connection in settings to enable triggering kjm Quickbars from Home Assistant.")
                             .setIcon(R.drawable.ic_permission_off)
                             .setNegativeButton("Okay", null)
                             .show()
@@ -393,7 +393,7 @@ class QuickBarEditorActivity : BaseActivity() {
 
         // Update hint text to reflect status
         if (!isBackgroundEnabled) {
-            haTriggerAliasLayout.helperText = "You must enable persistent background connection in settings to enable triggering QuickBars from Home Assistant"
+            haTriggerAliasLayout.helperText = "You must enable persistent background connection in settings to enable triggering kjm Quickbars from Home Assistant"
         } else {
             haTriggerAliasLayout.helperText = "Optional: Trigger this QuickBar from Home Assistant with quickbars.open event with this alias"
         }

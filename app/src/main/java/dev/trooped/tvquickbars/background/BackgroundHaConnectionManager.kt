@@ -335,12 +335,12 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
         val activeArr = JSONArray()
         activePips.forEach { activeArr.put(it) }
 
-        val freeRamMb = runCatching {
+        val (freeRamMb, totalRamMb) = runCatching {
             val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val mi = ActivityManager.MemoryInfo()
             am?.getMemoryInfo(mi)
-            (mi.availMem / (1024L * 1024L)).toInt()
-        }.getOrDefault(0)
+            ((mi.availMem / (1024L * 1024L)).toInt()) to ((mi.totalMem / (1024L * 1024L)).toInt())
+        }.getOrDefault(0 to 0)
 
         val remainingSleepSec = AppPrefs.getRemainingSleepSeconds(ctx)
         val pipPaused = AppPrefs.isPipPaused(ctx)
@@ -369,6 +369,7 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
             put("last_camera", lastCameraTitle)
             put("last_ttff_ms", HAStateStore.lastTtffMs)
             put("free_ram_mb", freeRamMb)
+            put("total_ram_mb", totalRamMb)
             put("ws_reconnects", wsReconnectCount.get())
             put("rtsp_latency", AppPrefs.getRtspLatencyMode(ctx) ?: "auto")
             put("display_on", displayOn)

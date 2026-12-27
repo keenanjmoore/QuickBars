@@ -19,6 +19,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "HAQuickBars"
+rootProject.name = "kjm-Quickbars"
 include(":app", ":shieldlocator")
  

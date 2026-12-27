@@ -174,7 +174,7 @@
                                 android:id="@+id/tv_persistent_conn_subtitle"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Maintains a connection to your Home Assistant in the background and starts automatically after reboot. Shows a small persistent notification while active. You can turn this off anytime.\nEntities states update in the background, trigger QuickBars, cameras and notifications from HA, faster QuickBar load.\nWarning: may affect device performance, may not work on all devices"
+                                android:text="Maintains a connection to your Home Assistant in the background and starts automatically after reboot. Shows a small persistent notification while active. You can turn this off anytime.\nEntities states update in the background, trigger kjm Quickbars, cameras and notifications from HA, faster QuickBar load.\nWarning: may affect device performance, may not work on all devices"
                                 android:textAppearance="?attr/textAppearanceBodySmall"
                                 android:textColor="?attr/colorOnSurfaceVariant"/>
                         </LinearLayout>
@@ -217,7 +217,7 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="QuickBars App ID"
+                                android:text="kjm Quickbars App ID"
                                 android:textColor="@color/md_theme_onSurface"
                                 android:textAppearance="?attr/textAppearanceBodyMedium"/>
 
@@ -420,7 +420,7 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Back up your entities, QuickBars, and trigger keys"
+                                android:text="Back up your entities, kjm Quickbars, and trigger keys"
                                 android:textAppearance="?attr/textAppearanceBodySmall"
                                 android:textColor="?attr/colorOnSurfaceVariant"/>
                         </LinearLayout>
@@ -499,7 +499,7 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="QuickBars Plus"
+                                android:text="kjm Quickbars Plus"
                                 android:textColor="@color/md_theme_onSurface"
                                 android:textAppearance="?attr/textAppearanceBodyMedium"/>
 
@@ -544,7 +544,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Enjoying QuickBars? A quick rating or review really helps others discover it and supports my work on the app."
+                        android:text="Enjoying kjm Quickbars? A quick rating or review really helps others discover it and supports my work on the app."
                         android:layout_marginBottom="8dp"
                         android:textAppearance="?attr/textAppearanceBodySmall"
                         android:textColor="?attr/colorOnSurfaceVariant"/>
@@ -556,7 +556,7 @@
                         android:layout_height="wrap_content"
                         android:minHeight="42dp"
                         android:text="Rate &amp; review on Google Play"
-                        android:contentDescription="Rate and review QuickBars on Google Play"
+                        android:contentDescription="Rate and review kjm Quickbars on Google Play"
                         app:iconSize="18dp"
                         app:cornerRadius="16dp"
                         android:focusable="true"/>
@@ -580,7 +580,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Want to say thanks? These don’t unlock anything, they just support me and my work on QuickBars."
+                        android:text="Want to say thanks? These don’t unlock anything, they just support me and my work on kjm Quickbars."
                         android:layout_marginBottom="8dp"
                         android:textAppearance="?attr/textAppearanceBodySmall"
                         android:textColor="?attr/colorOnSurfaceVariant"/>

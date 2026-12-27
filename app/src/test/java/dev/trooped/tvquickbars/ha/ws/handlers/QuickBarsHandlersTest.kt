@@ -38,6 +38,7 @@ class QuickBarsHandlersTest {
         assertTrue(h.canHandle(JSONObject().put("event_type", "quickbars.focus")))
         assertTrue(h.canHandle(JSONObject().put("event_type", "quickbars.config")))
         assertTrue(h.canHandle(JSONObject().put("event_type", "quickbars.ping")))
+        assertTrue(h.canHandle(JSONObject().put("event_type", "quickbars.update")))
         assertFalse(h.canHandle(JSONObject().put("event_type", "quickbars.open")))
     }
 
@@ -151,8 +152,10 @@ class QuickBarsHandlersTest {
     fun semver_comparison_identifies_v180_newer_than_v170() {
         assertTrue(AppUpdateManager.compareSemVer("v1.8.0", "1.7.0") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.8.6", "1.8.5") > 0)
+        assertTrue(AppUpdateManager.compareSemVer("v1.8.7", "1.8.6") > 0)
         assertEquals(0, AppUpdateManager.compareSemVer("v1.8.0", "1.8.0"))
         assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
+        assertEquals("1.8.7", AppUpdateManager.getVersionName(43))
     }
 
     @Test

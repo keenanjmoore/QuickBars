@@ -68,7 +68,7 @@ private fun IntegrationInstructionsDialog(onDismiss: () -> Unit) {
                     )
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StepTextSimple(number = 1, text = "Go to the QuickBars integration in Home Assistant")
+                        StepTextSimple(number = 1, text = "Go to the kjm Quickbars integration in Home Assistant")
                         StepTextSimple(number = 2, text = "Click on the \"Configure\" button")
                         StepTextSimple(number = 3, text = "Select \"Add / Remove Saved Entities\"")
                         StepTextSimple(number = 4, text = "Choose the entities you'd like to import to the app")

@@ -245,7 +245,7 @@ private fun OnboardingScreen() {
             ) {
                 Icon(
                     painter = painterResource(id = R.drawable.icon_svg),
-                    contentDescription = "QuickBars Icon",
+                    contentDescription = "kjm Quickbars Icon",
                     // size animates with welcomeScale, so layout height tracks the icon
                     modifier = Modifier
                         .size(280.dp * welcomeScale)
@@ -256,7 +256,7 @@ private fun OnboardingScreen() {
                 Spacer(Modifier.height(16.dp))
 
                 Text(
-                    text = "Welcome to QuickBars for Home Assistant",
+                    text = "Welcome to kjm Quickbars for Home Assistant",
                     style = MaterialTheme.typography.headlineLarge.copy(
                         fontSize = 42.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -376,7 +376,7 @@ private fun OnboardingScreen() {
         ) {
             Icon(
                 painter = painterResource(id = R.drawable.icon_svg),
-                contentDescription = "QuickBars Icon",
+                contentDescription = "kjm Quickbars Icon",
                 // size animates with welcomeScale, so layout height tracks the icon
                 modifier = Modifier
                     .size(72.dp),
@@ -701,7 +701,7 @@ private fun EasierSetupForm() {
                         )
 
                         Text(
-                            "Click on \"+ Add Integration\", search for \"QuickBars\", and enter this device's IP address:",
+                            "Click on \"+ Add Integration\", search for \"kjm Quickbars\", and enter this device's IP address:",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

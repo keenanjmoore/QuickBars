@@ -29,7 +29,7 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Upgrade to QuickBars Plus"
+            android:text="Upgrade to kjm Quickbars Plus"
             android:textColor="@color/md_theme_onSurface"
             android:textAlignment="center"
             android:textAppearance="?attr/textAppearanceHeadlineSmall"
@@ -69,7 +69,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:textColor="@color/md_theme_onSurface"
-                    android:text="Unlimited number of QuickBars"
+                    android:text="Unlimited number of kjm Quickbars"
                     android:textAppearance="?attr/textAppearanceBodyLarge"/>
             </LinearLayout>
             <LinearLayout

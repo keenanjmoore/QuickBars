@@ -669,7 +669,7 @@ fun EntityImporterScreen(
         is EntityImporterViewModel.DialogState.FirstTimeSetupChoice -> {
             AlertDialog(
                 onDismissRequest = { viewModel.dismissDialog() },
-                title = { Text("Welcome to QuickBars") },
+                title = { Text("Welcome to kjm Quickbars") },
                 text = {
                     Column {
                         Text("Would you like to restore your settings from a backup or start fresh?")
@@ -677,7 +677,7 @@ fun EntityImporterScreen(
                         Spacer(modifier = Modifier.height(8.dp))
 
                         Text(
-                            "If you've used QuickBars before and have a recent backup, you can restore your Entities, QuickBars, and Trigger Keys.",
+                            "If you've used kjm Quickbars before and have a recent backup, you can restore your Entities, kjm Quickbars, and Trigger Keys.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -732,7 +732,7 @@ fun EntityImporterScreen(
                     windowInsets = WindowInsets.statusBars,
                     title = {
                         Text(
-                            text = if (isFirstTimeSetup) "Welcome to QuickBars for HA" else "Import Entities",
+                            text = if (isFirstTimeSetup) "Welcome to kjm Quickbars for HA" else "Import Entities",
                             style = MaterialTheme.typography.headlineMedium,
                             modifier = Modifier.padding(top = 26.dp)
                         )

@@ -1,17 +1,29 @@
 package dev.trooped.tvquickbars.ha.ws.handlers
 
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.widget.Toast
+import dev.trooped.tvquickbars.BuildConfig
 import dev.trooped.tvquickbars.background.BackgroundHaConnectionManager
 import dev.trooped.tvquickbars.ha.ws.HaClientBridge
 import dev.trooped.tvquickbars.ha.ws.TargetMatcher
 import dev.trooped.tvquickbars.ha.ws.WsHandler
 import dev.trooped.tvquickbars.persistence.AppPrefs
+import dev.trooped.tvquickbars.utils.AppUpdateManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Handles remote management events from Home Assistant:
  * - `quickbars.config`: updates DND, quiet hours, default camera auto-hide, max PiP slots,
- *   RTSP latency mode, auto-dock, opacity, telemetry interval, or device alias cleanly over WebSocket.
+ *   RTSP latency mode, auto-dock, opacity, telemetry interval, device alias, or triggers OTA updates (`ota_update: true`).
+ * - `quickbars.update`: triggers an immediate GitHub Release OTA check & APK install prompt on the TV.
  * - `quickbars.ping`: immediately emits `quickbars.telemetry` for live HA dashboard/watchdog checks.
  * - `quickbars.diagnostics`: emits `quickbars.diagnostics_result` with active codecs, slots, RAM, and errors.
  * - `quickbars.focus`: dismisses, expands, or cycles active PiP overlays remotely.
@@ -22,6 +34,7 @@ class QuickBarsConfigHandler : WsHandler {
     override fun canHandle(event: JSONObject): Boolean {
         val type = event.optString("event_type")
         return type == "quickbars.config" ||
+            type == "quickbars.update" ||
             type == "quickbars.ping" ||
             type == "quickbars.diagnostics" ||
             type == "quickbars.focus"
@@ -33,6 +46,16 @@ class QuickBarsConfigHandler : WsHandler {
         val data = event.optJSONObject("data") ?: JSONObject()
 
         if (!TargetMatcher.matches(context, data)) {
+            return
+        }
+
+        if (type == "quickbars.update") {
+            triggerRemoteOtaUpdate(
+                ctx = context.applicationContext,
+                force = data.optBoolean("force", false) || data.optBoolean("force_ota", false),
+                explicitUrl = data.optString("apk_url", "").trim().takeIf { it.isNotEmpty() },
+                explicitTag = data.optString("version", "").trim().takeIf { it.isNotEmpty() }
+            )
             return
         }
 
@@ -154,9 +177,70 @@ class QuickBarsConfigHandler : WsHandler {
             Log.i(TAG, "Applied remote config update from HA: $data")
             BackgroundHaConnectionManager.publishTelemetryNow(context, trigger = "config")
         }
+
+        if (data.optBoolean("ota_update", false)) {
+            triggerRemoteOtaUpdate(
+                ctx = context.applicationContext,
+                force = data.optBoolean("force_ota", false),
+                explicitUrl = data.optString("apk_url", "").trim().takeIf { it.isNotEmpty() },
+                explicitTag = data.optString("version", "").trim().takeIf { it.isNotEmpty() }
+            )
+        }
+    }
+
+    private fun triggerRemoteOtaUpdate(
+        ctx: Context,
+        force: Boolean,
+        explicitUrl: String?,
+        explicitTag: String?
+    ) {
+        if (!otaInFlight.compareAndSet(false, true)) {
+            Log.i(TAG, "Remote OTA check already in flight; ignoring duplicate event")
+            return
+        }
+        otaScope.launch {
+            try {
+                val apkUrl: String
+                val tagName: String
+                if (explicitUrl != null) {
+                    apkUrl = explicitUrl
+                    tagName = explicitTag ?: "latest"
+                } else {
+                    val rel = AppUpdateManager.fetchLatestGitHubRelease()
+                    if (rel == null || rel.apkUrl.isNullOrBlank()) {
+                        Log.w(TAG, "Remote OTA aborted: could not resolve latest GitHub release APK")
+                        return@launch
+                    }
+                    if (!force && AppUpdateManager.compareSemVer(rel.versionName, BuildConfig.VERSION_NAME) <= 0) {
+                        Log.i(TAG, "Remote OTA skipped: already running v${BuildConfig.VERSION_NAME} (latest ${rel.tagName})")
+                        return@launch
+                    }
+                    apkUrl = rel.apkUrl
+                    tagName = rel.tagName
+                }
+
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(ctx, "kjm Quickbars: Downloading $tagName…", Toast.LENGTH_SHORT).show()
+                }
+                val file = AppUpdateManager.downloadAndLaunchInstall(ctx, apkUrl, tagName)
+                if (file == null) {
+                    Log.w(TAG, "Remote OTA APK download failed for $tagName")
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(ctx, "kjm Quickbars: Update download failed", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Remote OTA failed: ${t.message}", t)
+            } finally {
+                otaInFlight.set(false)
+            }
+        }
     }
 
     internal companion object {
+        private val otaScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val otaInFlight = AtomicBoolean(false)
+
         fun normalizeOpacity(data: JSONObject): Double {
             return when {
                 data.has("default_opacity") -> data.optDouble("default_opacity", Double.NaN)

@@ -37,7 +37,7 @@ class NotificationController(
 
     // ====== state moved from QuickBarService ======
     private var notificationOverlay: ComposeView? = null
-    private var notificationHideHandler: Handler? = null
+    private var hideRunnable: Runnable? = null
 
     private var notificationPlayer: MediaPlayer? = null
     private var notificationLoudness: android.media.audiofx.LoudnessEnhancer? = null
@@ -60,8 +60,8 @@ class NotificationController(
 
     fun onDestroy() {
         // stop timers
-        notificationHideHandler?.removeCallbacksAndMessages(null)
-        notificationHideHandler = null
+        hideRunnable?.let { mainHandler.removeCallbacks(it) }
+        hideRunnable = null
 
         // stop audio
         notificationPlayer?.let { try { it.stop() } catch (_: Throwable) {}; try { it.release() } catch (_: Throwable) {} }
@@ -203,13 +203,13 @@ class NotificationController(
             override fun onViewDetachedFromWindow(v: View) { /* no-op */ }
         })
 
-        // auto-hide (same default/range)
-        notificationHideHandler?.removeCallbacksAndMessages(null)
-        val timeoutSec = (spec.durationSec ?: 6).coerceIn(1, 120)
+        // auto-hide (1..300s matching HA notification blueprint)
+        hideRunnable?.let { mainHandler.removeCallbacks(it) }
+        val timeoutSec = (spec.durationSec ?: 6).coerceIn(1, 300)
         val timeoutMs = timeoutSec * 1000L
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.postDelayed({ hideNotification() }, timeoutMs)
-        notificationHideHandler = mainHandler
+        val r = Runnable { hideNotification() }
+        hideRunnable = r
+        mainHandler.postDelayed(r, timeoutMs)
 
         // optional sound (fire-and-forget)
         playNotificationSound(spec.soundUrl, spec.soundVolumePercent)
@@ -217,8 +217,8 @@ class NotificationController(
 
     @MainThread
     private fun hideNotification(immediate: Boolean = false) {
-        notificationHideHandler?.removeCallbacksAndMessages(null)
-        notificationHideHandler = null
+        hideRunnable?.let { mainHandler.removeCallbacks(it) }
+        hideRunnable = null
 
         // stop audio
         notificationPlayer?.let { try { it.stop() } catch (_: Throwable) {}; try { it.release() } catch (_: Throwable) {} }

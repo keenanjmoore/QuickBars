@@ -376,10 +376,10 @@ class BackupActivity : BaseActivity() {
                                 checked = includeQuickBars,
                                 onCheckedChange = { includeQuickBars = it })
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("QuickBars", style = MaterialTheme.typography.bodyLarge)
+                                Text("kjm Quickbars", style = MaterialTheme.typography.bodyLarge)
                                 if (mode == Mode.BACKUP) {
                                     Text(
-                                        "$quickBarCount ${if (quickBarCount == 1) "QuickBar" else "QuickBars"} available",
+                                        "$quickBarCount ${if (quickBarCount == 1) "QuickBar" else "kjm Quickbars"} available",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -424,7 +424,7 @@ class BackupActivity : BaseActivity() {
                             Spacer(modifier = Modifier.height(8.dp))
                             if (includeQuickBars && !includeEntities) {
                                 Text(
-                                    "• QuickBars reference entities. Without entities, restored QuickBars may be empty.",
+                                    "• kjm Quickbars reference entities. Without entities, restored kjm Quickbars may be empty.",
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -438,7 +438,7 @@ class BackupActivity : BaseActivity() {
                             }
                             if (includeTriggerKeys && !includeQuickBars) {
                                 Text(
-                                    "• Trigger keys may open QuickBars. Without QuickBars, these keys won't function properly.",
+                                    "• Trigger keys may open kjm Quickbars. Without kjm Quickbars, these keys won't function properly.",
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                             }

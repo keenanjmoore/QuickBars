@@ -15,7 +15,6 @@ import com.google.zxing.qrcode.QRCodeWriter
 import fi.iki.elonen.NanoHTTPD
 import java.net.Inet4Address
 import java.net.NetworkInterface
-import java.net.URLDecoder
 
 /**
  * TokenTransferHelper Class
@@ -174,12 +173,9 @@ class TokenTransferHelper(private val context: Context) {
             return if (session.method == Method.POST) {
                 session.parseBody(mutableMapOf())
 
-                var haUrl = session.parms["url"] ?: ""
-                var token = session.parms["token"] ?: ""
-
-                // Decode and trim
-                haUrl = URLDecoder.decode(haUrl, "UTF-8").trim()
-                token = URLDecoder.decode(token, "UTF-8")
+                // NanoHTTPD already decodes form parameters during parseBody(); avoid double-decoding
+                val haUrl = (session.parms["url"] ?: "").trim()
+                val token = (session.parms["token"] ?: "")
                     .replace("\r", "")
                     .replace("\n", "")
                     .trim()
@@ -193,6 +189,7 @@ class TokenTransferHelper(private val context: Context) {
                 <html>
                 <head>
                     <meta name="viewport" content="width=device-width, initial-scale=1">
+                    <title>kjm Quickbars</title>
                     <style>
                         body {
                             font-family: 'Roboto', Arial, sans-serif;
@@ -234,7 +231,7 @@ class TokenTransferHelper(private val context: Context) {
                 <body>
                     <div class="container">
                         <div class="success-icon">✓</div>
-                        <h2>Token Received!</h2>
+                        <h2>kjm Quickbars — Token Received!</h2>
                         <p>Your Home Assistant token has been sent to your TV.</p>
                         <p>You can now close this page and return to your TV.</p>
                     </div>
@@ -262,6 +259,7 @@ class TokenTransferHelper(private val context: Context) {
             <html>
             <head>
                 <meta name="viewport" content="width=device-width, initial-scale=1">
+                <title>kjm Quickbars</title>
                 <style>
                     body {
                         font-family: 'Roboto', Arial, sans-serif;
@@ -335,7 +333,7 @@ class TokenTransferHelper(private val context: Context) {
             </head>
             <body>
                 <div class="container">
-                    <h2>Update Access Token</h2>
+                    <h2>kjm Quickbars — Update Access Token</h2>
                     <form method="POST">
                         <div class="form-group">
                             <label for="token">Long-lived access token:</label>
@@ -356,6 +354,7 @@ class TokenTransferHelper(private val context: Context) {
             <html>
             <head>
                 <meta name="viewport" content="width=device-width, initial-scale=1">
+                <title>kjm Quickbars</title>
                 <style>
                     body {
                         font-family: 'Roboto', Arial, sans-serif;
@@ -429,7 +428,7 @@ class TokenTransferHelper(private val context: Context) {
             </head>
             <body>
                 <div class="container">
-                    <h2>Connect to Home Assistant</h2>
+                    <h2>kjm Quickbars — Connect to Home Assistant</h2>
                     <form method="POST">
                         <div class="form-group">
                             <label for="url">Home Assistant URL (e.g., 192.168.1.x, https://remote.xyz.a):</label>
