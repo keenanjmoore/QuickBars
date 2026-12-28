@@ -106,6 +106,15 @@ internal object WebRtcEngine {
             .build()
     }
 
+    fun prewarmAsync(context: Context) {
+        if (initialized) return
+        val appCtx = context.applicationContext
+        releaseExecutor.execute {
+            runCatching { ensureInitialized(appCtx) }
+                .onFailure { Log.w(TAG, "Background WebRTC prewarm failed: ${it.message}") }
+        }
+    }
+
     fun ensureInitialized(context: Context): Pair<EglBase, PeerConnectionFactory> {
         if (!initialized) {
             synchronized(initLock) {
@@ -275,7 +284,13 @@ internal fun CameraWebRtcView(
             rtspFallbackUrl.contains("/nest_", ignoreCase = true)
     }
 
-    val (eglBase, factory) = remember(context) { WebRtcEngine.ensureInitialized(context) }
+    val initPair = remember(context) {
+        runCatching { WebRtcEngine.ensureInitialized(context) }
+            .onFailure { Log.e(tag, "WebRTC init failed: ${it.message}", it) }
+            .getOrNull()
+    }
+    val eglBase = initPair?.first
+    val factory = initPair?.second
     val textureView = remember(webrtcUrl) { WebRtcTextureView(context) }
     val attachedVideoTrack = remember(webrtcUrl) { mutableStateOf<VideoTrack?>(null) }
     val fallbackTriggered = remember(webrtcUrl) { AtomicBoolean(false) }
@@ -362,8 +377,12 @@ internal fun CameraWebRtcView(
     var activePeerConnection by remember(webrtcUrl, config.muteAudio) { mutableStateOf<PeerConnection?>(null) }
 
     LaunchedEffect(webrtcUrl, config.muteAudio) {
+        if (eglBase == null || factory == null) {
+            triggerFallback(immediateMjpeg = false, reason = "WEBRTC_INIT_ERROR")
+            return@LaunchedEffect
+        }
         val iceComplete = CompletableDeferred<Unit>()
-        val hasHostCandidate = AtomicBoolean(false)
+        val lanUdpReady = CompletableDeferred<Unit>()
 
         val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -406,7 +425,13 @@ internal fun CameraWebRtcView(
 
                 override fun onIceCandidate(candidate: IceCandidate?) {
                     if (candidate != null) {
-                        hasHostCandidate.set(true)
+                        val sdp = candidate.sdp
+                        if (sdp.contains(" udp ", ignoreCase = true) &&
+                            !sdp.contains(" 127.0.0.1 ") &&
+                            !sdp.contains("::")
+                        ) {
+                            lanUdpReady.complete(Unit)
+                        }
                     }
                 }
 
@@ -454,14 +479,12 @@ internal fun CameraWebRtcView(
             return@LaunchedEffect
         }
 
-        // Wait up to 220ms max for local LAN host candidate gathering (0 STUN -> near-instant)
-        withTimeoutOrNull(220L) {
-            while (!iceComplete.isCompleted && !hasHostCandidate.get()) {
-                delay(8L)
-            }
-            if (!iceComplete.isCompleted) {
-                withTimeoutOrNull(60L) { iceComplete.await() }
-            }
+        // Wait only until first non-loopback IPv4 UDP LAN host candidate is ready (~15-20ms)
+        withTimeoutOrNull(180L) {
+            lanUdpReady.await()
+        }
+        if (!iceComplete.isCompleted) {
+            withTimeoutOrNull(15L) { iceComplete.await() }
         }
 
         val localOfferSdp = pc.localDescription?.description ?: offer.description
@@ -529,7 +552,7 @@ internal fun CameraWebRtcView(
         AndroidView(
             factory = {
                 textureView.apply {
-                    attach(eglBase.eglBaseContext)
+                    eglBase?.let { attach(it.eglBaseContext) }
                 }
             },
             modifier = surfaceMod

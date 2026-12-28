@@ -21,7 +21,7 @@ import (
 	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/streamwarm"
 )
 
-const daemonVersion = "1.9.0"
+const daemonVersion = "1.9.1"
 
 type options struct {
 	ListenAddr    string               `json:"listen_addr"`
@@ -127,7 +127,7 @@ func main() {
 	})
 	mgr.SetStateObserver(func(entityID, newState, oldState string) {
 		if stream := streamwarm.NestStreamForStateChange(entityID, newState, oldState); stream != "" {
-			if err := warmer.Prewarm(stream, streamwarm.DefaultPrewarmTTL); err == nil {
+			if started, err := warmer.PrewarmAuto(stream, streamwarm.DefaultPrewarmTTL); err == nil && started {
 				logger.Info("event-driven Nest RTSP prewarm started", "entity", entityID, "stream", stream)
 			}
 		}
@@ -466,7 +466,7 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, warmer *streamwarm.Warm
 			}
 		}
 		mapped := streamwarm.MapWebRTCStream(src)
-		if err := warmer.Prewarm(mapped, ttl); err != nil {
+		if _, err := warmer.Prewarm(mapped, ttl); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}

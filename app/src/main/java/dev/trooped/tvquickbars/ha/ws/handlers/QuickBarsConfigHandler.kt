@@ -125,6 +125,7 @@ class QuickBarsConfigHandler : WsHandler {
         if (data.has("device_alias")) {
             val alias = data.optString("device_alias", "").trim()
             AppPrefs.setHaDeviceAlias(context, alias.takeIf { it.isNotEmpty() })
+            TargetMatcher.invalidateCache()
             changed = true
         }
         val rawOpacity = normalizeOpacity(data)

@@ -354,6 +354,34 @@ class SavedEntitiesManager(val context: Context) {
     }
 
     /**
+     * Fast-path lookup for a single camera entity without cloning the full saved entity list.
+     */
+    fun findCameraEntityFast(cameraEntityId: String?, aliasOrName: String?): EntityItem? {
+        val snapshot: List<EntityItem> = synchronized(cacheLock) { cachedEntities } ?: loadEntities()
+        val eid = cameraEntityId?.trim()?.takeIf { it.isNotBlank() }
+        val aliasQ = aliasOrName?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val match = when {
+            eid != null -> snapshot.firstOrNull {
+                it.id.startsWith("camera.", ignoreCase = true) && it.id.equals(eid, ignoreCase = true)
+            }
+            aliasQ != null -> snapshot.firstOrNull {
+                it.id.startsWith("camera.", ignoreCase = true) && (
+                    it.cameraAlias?.lowercase() == aliasQ ||
+                        it.customName?.lowercase() == aliasQ ||
+                        it.friendlyName?.lowercase() == aliasQ
+                    )
+            }
+            else -> null
+        } ?: return null
+
+        return match.copy(
+            lastKnownState = match.lastKnownState.toMutableMap(),
+            pressActions = match.pressActions.toMutableMap(),
+            pressTargets = match.pressTargets.toMutableMap()
+        )
+    }
+
+    /**
      * Load a list of entities from SharedPreferences (or memory cache when available).
      */
     fun loadEntities(): MutableList<EntityItem> {

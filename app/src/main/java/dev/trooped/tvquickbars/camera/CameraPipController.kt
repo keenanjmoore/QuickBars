@@ -428,6 +428,9 @@ class CameraPipController(
             val mute = if (index > 0) true else (subReq.muteAudio ?: req.muteAudio ?: false)
             val mergedSubReq = subReq.copy(
                 muteAudio = mute,
+                showTitle = subReq.showTitle ?: req.showTitle,
+                showLiveBadge = subReq.showLiveBadge ?: req.showLiveBadge,
+                aspectRatio = subReq.aspectRatio ?: req.aspectRatio,
                 rtspTransport = subReq.rtspTransport ?: req.rtspTransport,
                 rtspLatency = subReq.rtspLatency ?: req.rtspLatency,
                 useSoftwareDecoder = subReq.useSoftwareDecoder ?: req.useSoftwareDecoder,
@@ -958,6 +961,7 @@ class CameraPipController(
         if (fastSnapshotUrl.isNullOrBlank() && snapshotUrl.isNullOrBlank()) return
         ioScope.launch {
             if (!fastSnapshotUrl.isNullOrBlank()) {
+                if (hasFreshPrefetchedSnapshot(fastSnapshotUrl)) return@launch
                 val okFast = runCatching {
                     fastFrameHttpClient.newCall(Request.Builder().url(fastSnapshotUrl).build()).execute().use { resp ->
                         val bytes = if (resp.isSuccessful) resp.body?.bytes() else null
@@ -1274,6 +1278,39 @@ class CameraPipController(
     internal companion object {
         private val snapshotCache = ConcurrentHashMap<String, Pair<Long, ByteArray>>()
         private val validStreamNameRegex = Regex("^[A-Za-z0-9_]+$")
+        private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        internal fun hasFreshPrefetchedSnapshot(url: String?, maxAgeMs: Long = 2_000L): Boolean {
+            if (url.isNullOrBlank()) return false
+            val entry = snapshotCache[url] ?: return false
+            return SystemClock.elapsedRealtime() - entry.first <= maxAgeMs
+        }
+
+        /**
+         * Starts fetching `<2ms` RAM JPEG snapshots immediately on the calling WS IO thread
+         * before switching to the Main thread for overlay window construction.
+         */
+        internal fun prefetchFastSnapshotsForRequest(req: CameraRequest) {
+            val urls = LinkedHashSet<String>()
+            deriveFleetdEndpoints(req.rtspUrl, preferWebRtc = req.preferWebRtc ?: true).second?.let { urls += it }
+            req.cameras?.forEach { sub ->
+                deriveFleetdEndpoints(sub.rtspUrl, preferWebRtc = sub.preferWebRtc ?: req.preferWebRtc ?: true).second?.let { urls += it }
+            }
+            for (fastUrl in urls) {
+                if (hasFreshPrefetchedSnapshot(fastUrl)) continue
+                prefetchScope.launch {
+                    if (hasFreshPrefetchedSnapshot(fastUrl)) return@launch
+                    runCatching {
+                        fastFrameHttpClient.newCall(Request.Builder().url(fastUrl).build()).execute().use { resp ->
+                            val bytes = if (resp.isSuccessful) resp.body?.bytes() else null
+                            if (isValidJpegBytes(bytes)) {
+                                putPrefetchedSnapshot(fastUrl, bytes!!)
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         /**
          * Derives local `kjm_quickbars_fleetd` (`:8788`) WHEP WebRTC + `<2ms` RAM JPEG endpoints
@@ -1430,22 +1467,7 @@ class CameraPipController(
         cameraEntityId: String?,
         aliasOrName: String?
     ): EntityItem? {
-        val cams = savedEntitiesManager.loadEntities().filter { it.id.startsWith("camera.") }
-
-        val e = when {
-            !cameraEntityId.isNullOrBlank() ->
-                cams.firstOrNull { it.id.equals(cameraEntityId, ignoreCase = true) }
-
-            !aliasOrName.isNullOrBlank() -> {
-                val q = aliasOrName.trim().lowercase()
-                cams.firstOrNull {
-                    it.cameraAlias?.lowercase() == q ||
-                        it.customName?.lowercase() == q ||
-                        it.friendlyName?.lowercase() == q
-                }
-            }
-            else -> null
-        }
+        val e = savedEntitiesManager.findCameraEntityFast(cameraEntityId, aliasOrName)
 
         if (e == null && !cameraEntityId.isNullOrBlank() && cameraEntityId.trim().startsWith("camera.", ignoreCase = true)) {
             val trimmedId = cameraEntityId.trim()

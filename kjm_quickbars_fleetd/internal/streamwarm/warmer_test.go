@@ -50,8 +50,17 @@ func TestValidationAndMappingHelpers(t *testing.T) {
 	if got := NestStreamForStateChange("event.front_door_front_door_camera_chime", "2026-12-28T14:00:00", "2026-12-28T13:00:00"); got != "nest_front_door_raw" {
 		t.Fatalf("unexpected front door event mapping: %q", got)
 	}
+	if got := NestStreamForStateChange("event.backyard_motion", "2026-12-28T14:00:00", "2026-12-28T13:00:00"); got != "nest_backyard_raw" {
+		t.Fatalf("unexpected backyard event mapping: %q", got)
+	}
 	if got := NestStreamForStateChange("binary_sensor.grill_corner_left_person_occupancy", "on", "off"); got != "" {
 		t.Fatalf("expected Reolink entity not to map to Nest, got %q", got)
+	}
+	if got := NestStreamForStateChange("binary_sensor.kitchen_fridge_door_motion_zha_motion", "on", "off"); got != "" {
+		t.Fatalf("expected ZHA PIR kitchen sensor not to map to Nest, got %q", got)
+	}
+	if got := NestStreamForStateChange("binary_sensor.driveway_motion_zha_motion_7", "on", "off"); got != "" {
+		t.Fatalf("expected ZHA PIR driveway sensor not to map to Nest, got %q", got)
 	}
 }
 
@@ -203,10 +212,18 @@ func TestRTSPWarmerHandshakeAndFrameAndWebRTCProxy(t *testing.T) {
 		t.Fatalf("unexpected WebRTC proxy result: code=%d ct=%q err=%v", code, ct, err)
 	}
 
-	// Upstream 400 passthrough for nest_kitchen -> nest_kitchen_raw
+	// Upstream 400 passthrough for nest_kitchen -> nest_kitchen_raw (sets 10m cooldown)
 	codeBad, _, _, err := w.ProxyWebRTC(ctx, "nest_kitchen", "application/sdp", []byte("v=0\r\n"))
 	if err != nil || codeBad != http.StatusBadRequest {
 		t.Fatalf("expected 400 passthrough, got %d err=%v", codeBad, err)
+	}
+
+	// Cooldown skips automatic prewarm while active, and explicit Prewarm clears it.
+	if started, err := w.PrewarmAuto("nest_kitchen_raw", 30*time.Second); err != nil || started {
+		t.Fatalf("expected PrewarmAuto skipped during cooldown, got started=%v err=%v", started, err)
+	}
+	if _, err := w.Prewarm("nest_kitchen_raw", 30*time.Second); err != nil {
+		t.Fatalf("explicit Prewarm should succeed: %v", err)
 	}
 
 	// Injection attempt must fail validation

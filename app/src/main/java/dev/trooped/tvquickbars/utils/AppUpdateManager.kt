@@ -55,7 +55,8 @@ object AppUpdateManager {
         42 to "1.8.6",
         43 to "1.8.7",
         44 to "1.8.8",
-        45 to "1.9.0"
+        45 to "1.9.0",
+        46 to "1.9.1"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -153,6 +154,17 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            46 -> listOf(
+                ChangeItem(
+                    title = "Instant WebRTC Engine Pre-Warm & Fast LAN ICE",
+                    description = "Pre-warms EglBase/PeerConnectionFactory on startup, shorts LAN UDP ICE gathering to ~15ms, prefetches <2ms RAM snapshots before Main-thread dispatch, eliminates full entity list cloning on camera lookup, and fixes quickbars.update OTA WebSocket delivery + Stale TargetMatcher cache."
+                ),
+                ChangeItem(
+                    title = "Nest SDM Quota Guard & Noise Filter",
+                    description = "Replaces fuzzy Nest event matching with an exact entity allowlist, stops cold-open pre-warm race conditions, and adds a 10-minute negative failure cooldown."
+                )
+            )
+
             45 -> listOf(
                 ChangeItem(
                     title = "Native WebRTC WHEP Streaming (<500ms TTFF)",

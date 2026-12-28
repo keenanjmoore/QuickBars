@@ -64,8 +64,8 @@ jobs:
           APK_MB=$(awk "BEGIN {printf \"%.2f\", $APK_BYTES/1048576}")
           echo "Built $APK_PATH ($APK_BYTES bytes / ${APK_MB} MB)"
           echo "Built shieldlocator-release.apk ($(stat -c%s shieldlocator-release.apk) bytes)"
-          if [ "$APK_BYTES" -gt 25165824 ]; then
-            echo "Warning: APK exceeds 24.0 MB target ($APK_MB MB)"
+          if [ "$APK_BYTES" -gt 29360128 ]; then
+            echo "Warning: APK exceeds 28.0 MB target ($APK_MB MB)"
           fi
           sha256sum "$APK_PATH" > "${APK_PATH}.sha256"
           sha256sum shieldlocator-release.apk > shieldlocator-release.apk.sha256

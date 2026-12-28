@@ -1,5 +1,5 @@
 name: kjm Quickbars Fleet Sidecar
-version: "1.9.0"
+version: "1.9.1"
 slug: kjm_quickbars_fleetd
 description: Zero-CGO Go sidecar daemon for kjm Quickbars ADB/TLS fleet orchestration, RTSP stream warming, RAM JPEG snapshot caching, allowlisted WHEP WebRTC gateway, and sleep/Plex-safe accessibility recovery.
 url: https://github.com/keenanjmoore/QuickBars

@@ -688,6 +688,7 @@ class HomeAssistantClient(
             "quickbars.close",
             "quickbars.notify",
             "quickbars.config",
+            "quickbars.update",
             "quickbars.ping",
             "quickbars.diagnostics",
             "quickbars.focus",

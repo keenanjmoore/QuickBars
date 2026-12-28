@@ -168,6 +168,7 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
         if (running) return
         running = true
         registerNetworkCallback(context)
+        dev.trooped.tvquickbars.camera.WebRtcEngine.prewarmAsync(context.applicationContext)
 
         // Force reload QuickBars in the service
         val reloadIntent = Intent("ACTION_RELOAD_TRIGGER_KEYS")

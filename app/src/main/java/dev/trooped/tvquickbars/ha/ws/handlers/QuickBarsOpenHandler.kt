@@ -66,6 +66,7 @@ class QuickBarsOpenHandler : dev.trooped.tvquickbars.ha.ws.WsHandler {
                     cameras = subReqs,
                     action = "open"
                 )
+                CameraPipController.prefetchFastSnapshotsForRequest(groupReq)
                 ctx.listener.onCameraRequest(groupReq)
                 return
             }
@@ -80,6 +81,7 @@ class QuickBarsOpenHandler : dev.trooped.tvquickbars.ha.ws.WsHandler {
         val hasCameraPayload = data.has("camera_alias") || data.has("camera_entity") || (rtspFromEvent != null)
         if (hasCameraPayload) {
             val req = parseCameraRequest(data)
+            CameraPipController.prefetchFastSnapshotsForRequest(req)
             ctx.listener.onCameraRequest(req)
             return
         }

@@ -155,11 +155,32 @@ class QuickBarsHandlersTest {
         assertTrue(AppUpdateManager.compareSemVer("v1.8.7", "1.8.6") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.8.8", "1.8.7") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.0", "1.8.8") > 0)
+        assertTrue(AppUpdateManager.compareSemVer("v1.9.1", "1.9.0") > 0)
         assertEquals(0, AppUpdateManager.compareSemVer("v1.8.0", "1.8.0"))
         assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
         assertEquals("1.8.7", AppUpdateManager.getVersionName(43))
         assertEquals("1.8.8", AppUpdateManager.getVersionName(44))
         assertEquals("1.9.0", AppUpdateManager.getVersionName(45))
+        assertEquals("1.9.1", AppUpdateManager.getVersionName(46))
+    }
+
+    @Test
+    fun target_matcher_identifies_app_id_and_invalidates_cleanly() {
+        dev.trooped.tvquickbars.ha.ws.TargetMatcher.invalidateCache()
+        assertTrue(
+            dev.trooped.tvquickbars.ha.ws.TargetMatcher.matchesWithIdentity(
+                JSONObject().put("target_ids", JSONArray().put("3NNZ59AM")),
+                "3NNZ59AM",
+                setOf("3nnz59am", "dining_shield")
+            )
+        )
+        assertFalse(
+            dev.trooped.tvquickbars.ha.ws.TargetMatcher.matchesWithIdentity(
+                JSONObject().put("target_ids", JSONArray()),
+                "3NNZ59AM",
+                setOf("3nnz59am", "dining_shield")
+            )
+        )
     }
 
     @Test

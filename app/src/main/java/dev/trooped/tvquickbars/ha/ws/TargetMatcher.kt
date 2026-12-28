@@ -31,13 +31,15 @@ object TargetMatcher {
 
     @Volatile private var cachedDeviceName: String? = null
     @Volatile private var cachedAliases: Set<String>? = null
-    @Volatile private var cacheTimestampMs: Long = 0L
+    @Volatile private var nameCacheTimestampMs: Long = 0L
+    @Volatile private var aliasCacheTimestampMs: Long = 0L
     private const val CACHE_TTL_MS = 5 * 60 * 1000L
 
     fun invalidateCache() {
         cachedDeviceName = null
         cachedAliases = null
-        cacheTimestampMs = 0L
+        nameCacheTimestampMs = 0L
+        aliasCacheTimestampMs = 0L
     }
 
     fun matches(ctx: Context, payload: JSONObject): Boolean {
@@ -78,7 +80,7 @@ object TargetMatcher {
 
     fun getDeviceName(ctx: Context): String {
         val now = System.currentTimeMillis()
-        cachedDeviceName?.takeIf { now - cacheTimestampMs < CACHE_TTL_MS }?.let { return it }
+        cachedDeviceName?.takeIf { now - nameCacheTimestampMs < CACHE_TTL_MS }?.let { return it }
 
         val customAlias = AppPrefs.getHaDeviceAlias(ctx)
         val resolved = if (!customAlias.isNullOrBlank()) {
@@ -90,7 +92,7 @@ object TargetMatcher {
             sysName?.takeIf { it.isNotBlank() } ?: Build.MODEL ?: "Android TV"
         }
         cachedDeviceName = resolved
-        if (cacheTimestampMs == 0L) cacheTimestampMs = now
+        nameCacheTimestampMs = now
         return resolved
     }
 
@@ -98,7 +100,7 @@ object TargetMatcher {
 
     private fun getLocalAliases(ctx: Context, myAppId: String, myAppIdNorm: String): Set<String> {
         val now = System.currentTimeMillis()
-        cachedAliases?.takeIf { now - cacheTimestampMs < CACHE_TTL_MS }?.let { return it }
+        cachedAliases?.takeIf { now - aliasCacheTimestampMs < CACHE_TTL_MS }?.let { return it }
 
         val out = LinkedHashSet<String>()
         out += myAppId.lowercase(Locale.US)
@@ -117,7 +119,7 @@ object TargetMatcher {
             out += slugify(Build.MODEL)
         }
         cachedAliases = out
-        cacheTimestampMs = now
+        aliasCacheTimestampMs = now
         return out
     }
 

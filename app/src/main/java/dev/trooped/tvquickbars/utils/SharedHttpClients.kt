@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
  * across WebSocket clients, MJPEG loops, notification image fetches, and camera snapshots.
  */
 object SharedHttpClients {
-    private val connectionPool = ConnectionPool(4, 60, TimeUnit.SECONDS)
+    private val connectionPool = ConnectionPool(8, 90, TimeUnit.SECONDS)
 
     val base: OkHttpClient by lazy {
         OkHttpClient.Builder()

@@ -23,6 +23,7 @@ const (
 	DefaultRTSPAddr       = "127.0.0.1:8554"
 	DefaultGo2RTCAPIBase  = "http://127.0.0.1:1984"
 	DefaultPrewarmTTL     = 90 * time.Second
+	DefaultFailCooldown   = 10 * time.Minute
 	DefaultFrameMaxAge    = 15 * time.Second
 	DefaultFrameTick      = 1200 * time.Millisecond
 	DefaultRTSPReadDead   = 45 * time.Second
@@ -85,9 +86,10 @@ type Warmer struct {
 
 	rootCtx context.Context
 
-	mu      sync.RWMutex
-	workers map[string]*streamWorker
-	frames  map[string]frameEntry
+	mu            sync.RWMutex
+	workers       map[string]*streamWorker
+	frames        map[string]frameEntry
+	cooldownUntil map[string]time.Time
 }
 
 // New creates and starts a Warmer tied to ctx.
@@ -136,6 +138,7 @@ func New(ctx context.Context, cfg Config) *Warmer {
 		rootCtx:           ctx,
 		workers:           make(map[string]*streamWorker),
 		frames:            make(map[string]frameEntry),
+		cooldownUntil:     make(map[string]time.Time),
 	}
 
 	for _, s := range w.persistentStreams {
@@ -179,8 +182,25 @@ func IsValidJPEG(b []byte) bool {
 	return n > 4 && b[0] == 0xFF && b[1] == 0xD8 && b[n-2] == 0xFF && b[n-1] == 0xD9
 }
 
-// NestStreamForStateChange inspects a Home Assistant state transition and returns the matching
-// `nest_*_raw` stream to pre-warm on motion/chime events, or "" if unrelated.
+var nestPrewarmEntities = map[string]string{
+	"event.front_door_front_door_camera_motion": "nest_front_door_raw",
+	"event.front_door_front_door_camera_chime":  "nest_front_door_raw",
+	"event.garage_motion":                       "nest_garage_raw",
+	"event.garage_chime":                        "nest_garage_raw",
+	"binary_sensor.garage_person_occupancy":     "nest_garage_raw",
+	"event.backyard_motion":                     "nest_backyard_raw",
+	"binary_sensor.backyard_person_occupancy":   "nest_backyard_raw",
+	"event.driveway_motion":                     "nest_driveway_raw",
+	"binary_sensor.driveway_person_occupancy":   "nest_driveway_raw",
+	"event.kitchen_motion":                      "nest_kitchen_raw",
+	"binary_sensor.kitchen_person_occupancy":    "nest_kitchen_raw",
+	"event.baby_room_camera_motion":             "nest_baby_room_raw",
+	"binary_sensor.baby_room_person_occupancy":  "nest_baby_room_raw",
+}
+
+// NestStreamForStateChange inspects a Home Assistant state transition against an exact allowlist
+// of camera/Nest entities (ignoring ZHA PIR room sensors) and returns the matching `nest_*_raw`
+// stream to pre-warm on motion/chime events, or "" if unrelated.
 func NestStreamForStateChange(entityID, newState, oldState string) string {
 	id := strings.ToLower(strings.TrimSpace(entityID))
 	if id == "" {
@@ -202,30 +222,14 @@ func NestStreamForStateChange(entityID, newState, oldState string) string {
 		return ""
 	}
 
-	switch {
-	case strings.Contains(id, "garage_camera"):
-		return "nest_garage_camera_raw"
-	case strings.Contains(id, "garage"):
-		return "nest_garage_raw"
-	case strings.HasPrefix(id, "event.front_door_") || strings.Contains(id, "nest_front_door"):
-		return "nest_front_door_raw"
-	case strings.Contains(id, "backyard") && !strings.Contains(id, "grill_corner") && !strings.Contains(id, "relink"):
-		return "nest_backyard_raw"
-	case strings.Contains(id, "driveway"):
-		return "nest_driveway_raw"
-	case strings.Contains(id, "kitchen") && (strings.Contains(id, "motion") || strings.Contains(id, "person") || strings.Contains(id, "camera")):
-		return "nest_kitchen_raw"
-	case strings.Contains(id, "baby_room"):
-		return "nest_baby_room_raw"
-	default:
-		return ""
-	}
+	return nestPrewarmEntities[id]
 }
 
-// Prewarm activates or extends an RTSP warmer session for stream for ttl (defaults to 90s).
-func (w *Warmer) Prewarm(stream string, ttl time.Duration) error {
+// Prewarm explicitly activates or extends an RTSP warmer session for stream (clearing any failure cooldown).
+// Returns started=true only when a new worker was launched.
+func (w *Warmer) Prewarm(stream string, ttl time.Duration) (bool, error) {
 	if !IsValidStreamName(stream) {
-		return fmt.Errorf("invalid stream name %q", stream)
+		return false, fmt.Errorf("invalid stream name %q", stream)
 	}
 	if ttl <= 0 {
 		ttl = DefaultPrewarmTTL
@@ -233,21 +237,51 @@ func (w *Warmer) Prewarm(stream string, ttl time.Duration) error {
 	deadline := time.Now().Add(ttl)
 
 	w.mu.Lock()
+	delete(w.cooldownUntil, stream)
 	if existing, ok := w.workers[stream]; ok {
-		if existing.persistent {
-			w.mu.Unlock()
-			return nil
-		}
-		if deadline.After(existing.expiresAt) {
+		if !existing.persistent && deadline.After(existing.expiresAt) {
 			existing.expiresAt = deadline
 		}
 		w.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	w.mu.Unlock()
 
-	w.startWorker(stream, false, deadline)
-	return nil
+	started := w.startWorker(stream, false, deadline)
+	return started, nil
+}
+
+// PrewarmAuto event-prewarms stream only when at least one TV is awake and stream is not in failure cooldown.
+// Returns started=true only when a new worker was launched.
+func (w *Warmer) PrewarmAuto(stream string, ttl time.Duration) (bool, error) {
+	if !IsValidStreamName(stream) {
+		return false, fmt.Errorf("invalid stream name %q", stream)
+	}
+	if w.anyTVAwake != nil && !w.anyTVAwake() {
+		return false, nil
+	}
+	if ttl <= 0 {
+		ttl = DefaultPrewarmTTL
+	}
+	now := time.Now()
+	deadline := now.Add(ttl)
+
+	w.mu.Lock()
+	if until, inCooldown := w.cooldownUntil[stream]; inCooldown && now.Before(until) {
+		w.mu.Unlock()
+		return false, nil
+	}
+	if existing, ok := w.workers[stream]; ok {
+		if !existing.persistent && deadline.After(existing.expiresAt) {
+			existing.expiresAt = deadline
+		}
+		w.mu.Unlock()
+		return false, nil
+	}
+	w.mu.Unlock()
+
+	started := w.startWorker(stream, false, deadline)
+	return started, nil
 }
 
 // SnapshotStats returns the sorted list of currently warm streams and cached RAM frame count.
@@ -311,16 +345,14 @@ func (w *Warmer) GetFrame(ctx context.Context, stream string) (data []byte, hit 
 	return cp, false, nil
 }
 
-// ProxyWebRTC validates stream, maps `nest_*` -> `nest_*_raw`, triggers a 90s Nest pre-warm,
-// and forwards the WHEP SDP offer to go2rtc `/api/webrtc?src=<mapped>`.
+// ProxyWebRTC validates stream, maps `nest_*` -> `nest_*_raw`, forwards the WHEP SDP offer
+// to go2rtc `/api/webrtc?src=<mapped>`, and only starts a 90s Nest pre-warm AFTER a 2xx handshake
+// (setting a 10m failure cooldown on 4xx/5xx so offline SDM cameras are not retried aggressively).
 func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, offerBody []byte) (int, string, []byte, error) {
 	if !IsValidStreamName(stream) {
 		return http.StatusBadRequest, "text/plain", nil, fmt.Errorf("invalid stream name %q", stream)
 	}
 	mapped := MapWebRTCStream(stream)
-	if strings.HasPrefix(mapped, "nest_") {
-		_ = w.Prewarm(mapped, DefaultPrewarmTTL)
-	}
 	if ctx == nil {
 		ctx = w.rootCtx
 	}
@@ -340,6 +372,9 @@ func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, of
 
 	resp, err := w.webrtcClient.Do(req)
 	if err != nil {
+		if strings.HasPrefix(mapped, "nest_") {
+			w.recordPrewarmFailure(mapped)
+		}
 		return http.StatusBadGateway, "text/plain", nil, err
 	}
 	defer resp.Body.Close()
@@ -348,11 +383,38 @@ func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, of
 	if err != nil {
 		return http.StatusBadGateway, "text/plain", nil, err
 	}
+	if strings.HasPrefix(mapped, "nest_") {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			_, _ = w.Prewarm(mapped, DefaultPrewarmTTL)
+		} else if resp.StatusCode >= 400 {
+			w.recordPrewarmFailure(mapped)
+		}
+	}
 	respCT := resp.Header.Get("Content-Type")
 	if respCT == "" {
 		respCT = "application/sdp"
 	}
 	return resp.StatusCode, respCT, respBody, nil
+}
+
+func (w *Warmer) recordPrewarmFailure(stream string) {
+	w.mu.Lock()
+	w.cooldownUntil[stream] = time.Now().Add(DefaultFailCooldown)
+	existing := w.workers[stream]
+	w.mu.Unlock()
+	if existing != nil && !existing.persistent {
+		existing.cancel()
+	}
+}
+
+func (w *Warmer) warmSingleFrame(ctx context.Context, stream string) {
+	jpg, err := w.fetchJPEG(ctx, stream)
+	if err != nil {
+		return
+	}
+	w.mu.Lock()
+	w.frames[stream] = frameEntry{data: jpg, fetchedAt: time.Now()}
+	w.mu.Unlock()
 }
 
 func (w *Warmer) fetchJPEG(ctx context.Context, stream string) ([]byte, error) {
@@ -424,7 +486,7 @@ func (w *Warmer) runFrameRefresher() {
 	}
 }
 
-func (w *Warmer) startWorker(stream string, persistent bool, expiresAt time.Time) {
+func (w *Warmer) startWorker(stream string, persistent bool, expiresAt time.Time) bool {
 	wCtx, cancel := context.WithCancel(w.rootCtx)
 	wk := &streamWorker{
 		stream:     stream,
@@ -441,12 +503,13 @@ func (w *Warmer) startWorker(stream string, persistent bool, expiresAt time.Time
 			existing.expiresAt = expiresAt
 			w.mu.Unlock()
 		}
-		return
+		return false
 	}
 	w.workers[stream] = wk
 	w.mu.Unlock()
 
 	go w.runWorkerLoop(wCtx, wk)
+	return true
 }
 
 func (w *Warmer) setWarm(stream string, warm bool) {
@@ -538,19 +601,20 @@ func (w *Warmer) runWorkerLoop(ctx context.Context, wk *streamWorker) {
 		}
 
 		if err != nil {
-			var rtspErr *rtspStatusError
-			if !wk.persistent && errors.As(err, &rtspErr) && rtspErr.status >= 400 {
-				w.logger.Info("dynamic prewarm stopping cleanly on upstream error",
-					"stream", wk.stream, "rtsp_status", rtspErr.status)
-				return
-			}
-			if !wk.persistent && failures >= 2 {
-				w.logger.Warn("dynamic prewarm giving up after retries",
-					"stream", wk.stream, "err", err)
+			if !wk.persistent {
+				if !gotRTP {
+					w.mu.Lock()
+					w.cooldownUntil[wk.stream] = time.Now().Add(DefaultFailCooldown)
+					w.mu.Unlock()
+					w.logger.Info("dynamic prewarm cooling down 10m after failed attempt",
+						"stream", wk.stream, "err", err)
+				}
 				return
 			}
 			w.logger.Debug("rtsp warmer session ended, reconnecting",
 				"stream", wk.stream, "got_rtp", gotRTP, "backoff", backoff, "err", err)
+		} else if !wk.persistent {
+			return
 		}
 
 		timer := time.NewTimer(backoff)
@@ -619,7 +683,11 @@ func (w *Warmer) runOneRTSPSession(ctx context.Context, wk *streamWorker) (bool,
 	streamBase := fmt.Sprintf("rtsp://%s/%s", w.rtspAddr, wk.stream)
 	describeURI := streamBase + "?video"
 
-	_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	describeTimeout := 8 * time.Second
+	if !wk.persistent {
+		describeTimeout = 6 * time.Second
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(describeTimeout))
 	if err := sendReq("DESCRIBE", describeURI, 1, map[string]string{"Accept": "application/sdp"}); err != nil {
 		return false, err
 	}
@@ -735,6 +803,9 @@ func (w *Warmer) runOneRTSPSession(ctx context.Context, wk *streamWorker) (bool,
 			if !gotRTP {
 				gotRTP = true
 				w.setWarm(wk.stream, true)
+				if !wk.persistent {
+					go w.warmSingleFrame(ctx, wk.stream)
+				}
 			}
 		case '\r', '\n':
 			continue

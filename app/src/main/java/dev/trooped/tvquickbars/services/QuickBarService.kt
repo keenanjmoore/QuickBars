@@ -496,6 +496,7 @@ class QuickBarService : AccessibilityService(), HomeAssistantListener {
         quickBarManager = QuickBarManager(this)
         triggerKeyManager = TriggerKeyManager(this)
         refreshTriggerKeyCodeCache()
+        dev.trooped.tvquickbars.camera.WebRtcEngine.prewarmAsync(applicationContext)
 
         runCatching {
             val pkg = rootInActiveWindow?.packageName?.toString()
