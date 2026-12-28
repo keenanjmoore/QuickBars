@@ -455,8 +455,24 @@ func extractADBCommandResponse(raw []byte, entityID string) string {
 			return out
 		}
 	}
+	if respMap, ok := top["response"].(map[string]any); ok {
+		if out := extractOutputFromMap(respMap, entityID); out != "" {
+			return out
+		}
+	}
 	if out := extractOutputFromMap(top, entityID); out != "" {
 		return out
+	}
+	return ""
+}
+
+func extractOutputKey(m map[string]any) string {
+	for _, key := range []string{"adb_response", "output", "result"} {
+		if out, ok := m[key].(string); ok {
+			if trimmed := strings.TrimSpace(out); trimmed != "" {
+				return trimmed
+			}
+		}
 	}
 	return ""
 }
@@ -466,18 +482,18 @@ func extractOutputFromMap(m map[string]any, entityID string) string {
 		return ""
 	}
 	if entityMap, ok := m[entityID].(map[string]any); ok {
-		if out, ok := entityMap["output"].(string); ok {
-			return strings.TrimSpace(out)
+		if out := extractOutputKey(entityMap); out != "" {
+			return out
 		}
 	}
-	if out, ok := m["output"].(string); ok {
-		return strings.TrimSpace(out)
+	if out := extractOutputKey(m); out != "" {
+		return out
 	}
-	// If entity_id key differed or single-key response, inspect first map child with "output".
+	// If entity_id key differed or single-key response, inspect child maps.
 	for _, v := range m {
 		if child, ok := v.(map[string]any); ok {
-			if out, ok := child["output"].(string); ok {
-				return strings.TrimSpace(out)
+			if out := extractOutputKey(child); out != "" {
+				return out
 			}
 		}
 	}

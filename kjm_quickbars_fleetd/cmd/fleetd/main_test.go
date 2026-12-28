@@ -47,4 +47,11 @@ func TestHealthzAndStatusEndpoints(t *testing.T) {
 	if recRolloutGet.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 on GET /api/v1/rollout, got %d", recRolloutGet.Code)
 	}
+
+	reqBadJSON := httptest.NewRequest(http.MethodPost, "/api/v1/rollout", strings.NewReader(`{bad-json`))
+	recBadJSON := httptest.NewRecorder()
+	h.ServeHTTP(recBadJSON, reqBadJSON)
+	if recBadJSON.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on malformed JSON POST /api/v1/rollout, got %d (%s)", recBadJSON.Code, recBadJSON.Body.String())
+	}
 }

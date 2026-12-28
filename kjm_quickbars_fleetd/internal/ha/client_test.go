@@ -37,6 +37,11 @@ func TestExtractADBCommandResponse(t *testing.T) {
 			want: "pkg:dev.trooped.tvquickbars",
 		},
 		{
+			name: "ha adb_response key under service_response",
+			body: `{"changed_states":[],"service_response":{"media_player.living_room_shield_adb":{"adb_response":"SHA_OK:02dfc5\n"}}}`,
+			want: "SHA_OK:02dfc5",
+		},
+		{
 			name: "empty output",
 			body: `{"changed_states":[],"service_response":{"media_player.living_room_shield_adb":{}}}`,
 			want: "",

@@ -706,6 +706,13 @@ func (m *Manager) rolloutOneDevice(ctx context.Context, dev DeviceConfig, apkInf
 		installCmd := BuildApkInstallCmd(DefaultProvisionComp, DefaultProvisionAct)
 		instOut, instTransport, instErr := m.runADB(ctx, dev, installCmd, false)
 		res.Transport = instTransport
+		if instErr != nil || !strings.Contains(instOut, "PM_RC=") {
+			wantVer := strings.TrimPrefix(apkInfo.Tag, "v")
+			if wantVer != "" && m.waitAndFinalizePostTimeoutInstall(ctx, dev, wantVer) {
+				instErr = nil
+				instOut = "PM_RC=0 (verified post-timeout)"
+			}
+		}
 		res.Output = strings.TrimSpace(pullOut + "\n" + instOut)
 		if instErr != nil {
 			res.Error = instErr.Error()
@@ -760,6 +767,33 @@ func (m *Manager) rolloutOneDevice(ctx context.Context, dev DeviceConfig, apkInf
 	res.Status = "adb_pull_failed"
 	m.recordAction(dev.ID, "rollout adb failed: "+pullErrStr)
 	return res
+}
+
+// waitAndFinalizePostTimeoutInstall checks whether an apparently timed-out pm install finished
+// on-device, and if so cleans /data/local/tmp/q.apk and triggers headless ADB_PROVISION.
+func (m *Manager) waitAndFinalizePostTimeoutInstall(ctx context.Context, dev DeviceConfig, wantVer string) bool {
+	checkCmd := "dumpsys package " + DefaultPackageName + " | grep -m1 versionName="
+	finalizeCmd := fmt.Sprintf(
+		"rm -f /data/local/tmp/q.apk; am broadcast --include-stopped-packages -a %s -n %s --ez persistent true >/dev/null 2>&1; echo PM_RC=0",
+		DefaultProvisionAct, DefaultProvisionComp,
+	)
+	for attempt := 0; attempt < 5; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(3 * time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return false
+			case <-timer.C:
+			}
+		}
+		out, _, err := m.runADB(ctx, dev, checkCmd, false)
+		if err == nil && strings.Contains(out, "versionName="+wantVer) {
+			_, _, _ = m.runADB(ctx, dev, finalizeCmd, false)
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) tryUIFallbackRollout(ctx context.Context, dev DeviceConfig, apkInfo *CachedAPK, force bool) ActionResult {
@@ -1088,13 +1122,16 @@ func BuildSleepSafeRebindCmd(serviceComponent string, force bool) string {
 		`echo "REBOUND"`
 }
 
-// BuildApkPullCmd builds the toybox nc pull + sha256sum verification command executed on the TV.
+// BuildApkPullCmd checks whether /data/local/tmp/q.apk already matches expectedSHA256,
+// otherwise pulls it over toybox nc and verifies sha256sum on the TV.
 func BuildApkPullCmd(advertiseHost string, port int, expectedSHA256 string) string {
 	return fmt.Sprintf(
-		`rm -f /data/local/tmp/q.apk; (sleep 4) | /system/bin/nc -w 10 %s %d > /data/local/tmp/q.apk; `+
-			`got=$(/system/bin/sha256sum /data/local/tmp/q.apk 2>/dev/null | cut -d' ' -f1); `+
+		`got=$(/system/bin/sha256sum /data/local/tmp/q.apk 2>/dev/null | cut -d' ' -f1); `+
+			`if [ "$got" != "%s" ]; then `+
+			`rm -f /data/local/tmp/q.apk; (sleep 4) | /system/bin/nc -w 10 %s %d > /data/local/tmp/q.apk; `+
+			`got=$(/system/bin/sha256sum /data/local/tmp/q.apk 2>/dev/null | cut -d' ' -f1); fi; `+
 			`if [ "$got" = "%s" ]; then echo "SHA_OK:$got"; else echo "SHA_ERR:got=$got:want=%s"; rm -f /data/local/tmp/q.apk; exit 1; fi`,
-		advertiseHost, port, expectedSHA256, expectedSHA256,
+		expectedSHA256, advertiseHost, port, expectedSHA256, expectedSHA256,
 	)
 }
 

@@ -61,6 +61,7 @@ func TestBuildSleepSafeRebindCmd(t *testing.T) {
 func TestBuildApkPullAndInstallCmds(t *testing.T) {
 	pull := BuildApkPullCmd("192.168.1.146", 18190, "deadbeef")
 	for _, want := range []string{
+		`if [ "$got" != "deadbeef" ]`,
 		"(sleep 4) | /system/bin/nc -w 10 192.168.1.146 18190 > /data/local/tmp/q.apk",
 		"/system/bin/sha256sum /data/local/tmp/q.apk",
 		"SHA_OK:",

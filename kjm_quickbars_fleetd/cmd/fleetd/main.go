@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -222,7 +223,10 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, adbKeyLoaded bool, star
 			Mode   string `json:"mode"`
 			MAC    string `json:"mac"`
 		}
-		decodeBodyOrQuery(r, &body)
+		if err := decodeBodyOrQuery(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json: " + err.Error()})
+			return
+		}
 		if body.Target == "" {
 			body.Target = r.URL.Query().Get("target")
 		}
@@ -246,7 +250,10 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, adbKeyLoaded bool, star
 			Target string `json:"target"`
 			Force  bool   `json:"force"`
 		}
-		decodeBodyOrQuery(r, &body)
+		if err := decodeBodyOrQuery(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json: " + err.Error()})
+			return
+		}
 		if body.Target == "" {
 			body.Target = r.URL.Query().Get("target")
 		}
@@ -266,7 +273,10 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, adbKeyLoaded bool, star
 		var body struct {
 			Target string `json:"target"`
 		}
-		decodeBodyOrQuery(r, &body)
+		if err := decodeBodyOrQuery(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json: " + err.Error()})
+			return
+		}
 		if body.Target == "" {
 			body.Target = r.URL.Query().Get("target")
 		}
@@ -291,7 +301,10 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, adbKeyLoaded bool, star
 			Force           bool   `json:"force"`
 			Async           bool   `json:"async"`
 		}
-		decodeBodyOrQuery(r, &body)
+		if err := decodeBodyOrQuery(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json: " + err.Error()})
+			return
+		}
 		if body.Target == "" {
 			body.Target = "all"
 		}
@@ -351,11 +364,14 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, adbKeyLoaded bool, star
 	return mux
 }
 
-func decodeBodyOrQuery(r *http.Request, dst any) {
+func decodeBodyOrQuery(r *http.Request, dst any) error {
 	if r.Body != nil && r.ContentLength != 0 {
 		dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 64*1024))
-		_ = dec.Decode(dst)
+		if err := dec.Decode(dst); err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
 	}
+	return nil
 }
 
 func allOK(res []fleet.ActionResult) bool {
