@@ -361,7 +361,11 @@ func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, of
 	}
 
 	targetURL := fmt.Sprintf("%s/api/webrtc?src=%s", w.apiBase, url.QueryEscape(mapped))
-	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	upstreamTimeout := 8 * time.Second
+	if strings.HasPrefix(mapped, "nest_") {
+		upstreamTimeout = 5 * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, upstreamTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(offerBody))

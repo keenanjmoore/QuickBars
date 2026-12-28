@@ -1,7 +1,7 @@
 blueprint:
-  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.9.1)"
+  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.9.2)"
   description: >
-    All-in-one kjm Quickbars v1.9.1 Smart TV automation blueprint unifying motion & doorbell camera WebRTC/RTSP/HA-proxy
+    All-in-one kjm Quickbars v1.9.2 Smart TV automation blueprint unifying motion & doorbell camera WebRTC/RTSP/HA-proxy
     PiP pop-ups, snapshot-first frame preloading, non-overlapping corner collision resolution, 2-Cam Split Dock
     & Auto Quad View, awake-only targeting (with Sabrina Google TV fleet support), detection-class accent borders,
     cross-sensor dedup, night/cinema ambient opacity dimming, Guest Privacy Mode, full HUD styling,

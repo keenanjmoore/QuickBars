@@ -60,6 +60,7 @@ import org.webrtc.EglBase
 import org.webrtc.EglRenderer
 import org.webrtc.GlRectDrawer
 import org.webrtc.IceCandidate
+import org.webrtc.Logging
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.MediaStreamTrack
@@ -125,6 +126,7 @@ internal object WebRtcEngine {
                             .setEnableInternalTracer(false)
                             .createInitializationOptions()
                     )
+                    runCatching { Logging.enableLogToDebugOutput(Logging.Severity.LS_WARNING) }
                     val egl = EglBase.create()
                     val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
                     val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, false, true)
@@ -353,7 +355,7 @@ internal fun CameraWebRtcView(
         }
     }
 
-    // Wire TextureView callbacks + release EglRenderer cleanly when WebRTC feed leaves composition
+    // Wire TextureView callbacks (EGL surface + renderer release happen cleanly in AndroidView.onRelease)
     DisposableEffect(webrtcUrl) {
         textureView.onVideoSizeChanged = { w, h ->
             videoW = w
@@ -370,7 +372,8 @@ internal fun CameraWebRtcView(
         }
 
         onDispose {
-            textureView.releaseRenderer()
+            textureView.onFirstFrameRendered = null
+            textureView.onVideoSizeChanged = null
         }
     }
 
@@ -490,8 +493,8 @@ internal fun CameraWebRtcView(
         val localOfferSdp = pc.localDescription?.description ?: offer.description
         val whepResp = postWhepOffer(webrtcUrl, localOfferSdp)
         if (whepResp.answerSdp.isNullOrBlank()) {
-            val isClientHttpErr = whepResp.statusCode in 400..499
-            val fastMjpeg = isNestStream && canFallbackToMjpeg && isClientHttpErr
+            val isClientOrGatewayErr = whepResp.statusCode in 400..499 || whepResp.statusCode == 502
+            val fastMjpeg = isNestStream && canFallbackToMjpeg && isClientOrGatewayErr
             triggerFallback(
                 immediateMjpeg = fastMjpeg,
                 reason = whepResp.error ?: "WHEP HTTP ${whepResp.statusCode}"
@@ -504,6 +507,10 @@ internal fun CameraWebRtcView(
             SessionDescription(SessionDescription.Type.ANSWER, whepResp.answerSdp)
         )
         if (setRemoteErr != null) {
+            Log.w(
+                tag,
+                "SET_REMOTE_SDP failed ($setRemoteErr) len=${whepResp.answerSdp.length} endsCrlf=${whepResp.answerSdp.endsWith("\r\n")} head=${whepResp.answerSdp.take(160).replace("\r\n", "|")}"
+            )
             triggerFallback(immediateMjpeg = false, reason = "SET_REMOTE_SDP: $setRemoteErr")
             return@LaunchedEffect
         }
@@ -554,6 +561,9 @@ internal fun CameraWebRtcView(
                 textureView.apply {
                     eglBase?.let { attach(it.eglBaseContext) }
                 }
+            },
+            onRelease = { view ->
+                view.releaseRenderer()
             },
             modifier = surfaceMod
         )
@@ -676,12 +686,13 @@ private suspend fun postWhepOffer(webrtcUrl: String, offerSdp: String): WhepHttp
                         error = "HTTP ${resp.code}: ${rawBody.take(120)}"
                     )
                 }
-                val trimmed = rawBody.trim()
-                val parsedSdp = if (trimmed.startsWith("{")) {
-                    runCatching { JSONObject(trimmed).optString("sdp", "") }.getOrNull().orEmpty()
+                val trimmedStart = rawBody.trimStart()
+                val rawSdp = if (trimmedStart.startsWith("{")) {
+                    runCatching { JSONObject(trimmedStart).optString("sdp", "") }.getOrNull().orEmpty()
                 } else {
-                    trimmed
+                    rawBody
                 }
+                val parsedSdp = normalizeSdpCrlf(rawSdp)
                 if (parsedSdp.isBlank() || !parsedSdp.contains("v=")) {
                     WhepHttpResult(resp.code, null, "Empty/invalid SDP answer")
                 } else {
@@ -692,3 +703,13 @@ private suspend fun postWhepOffer(webrtcUrl: String, offerSdp: String): WhepHttp
             WhepHttpResult(0, null, t.message ?: "WHEP request failed")
         }
     }
+
+internal fun normalizeSdpCrlf(raw: String): String {
+    val lines = raw.replace("\r\n", "\n")
+        .replace('\r', '\n')
+        .split('\n')
+        .map { it.trimEnd() }
+        .filter { it.isNotBlank() }
+    if (lines.isEmpty()) return ""
+    return lines.joinToString("\r\n", postfix = "\r\n")
+}

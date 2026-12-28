@@ -156,12 +156,23 @@ class QuickBarsHandlersTest {
         assertTrue(AppUpdateManager.compareSemVer("v1.8.8", "1.8.7") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.0", "1.8.8") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.1", "1.9.0") > 0)
+        assertTrue(AppUpdateManager.compareSemVer("v1.9.2", "1.9.1") > 0)
         assertEquals(0, AppUpdateManager.compareSemVer("v1.8.0", "1.8.0"))
         assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
         assertEquals("1.8.7", AppUpdateManager.getVersionName(43))
         assertEquals("1.8.8", AppUpdateManager.getVersionName(44))
         assertEquals("1.9.0", AppUpdateManager.getVersionName(45))
         assertEquals("1.9.1", AppUpdateManager.getVersionName(46))
+        assertEquals("1.9.2", AppUpdateManager.getVersionName(47))
+    }
+
+    @Test
+    fun normalize_sdp_crlf_always_terminates_lines_with_crlf() {
+        val raw = "v=0\no=- 1 1 IN IP4 0.0.0.0\n\na=candidate:1 1 udp 1 192.168.1.146 8555 typ host"
+        val normalized = dev.trooped.tvquickbars.camera.normalizeSdpCrlf(raw)
+        assertTrue(normalized.endsWith("\r\n"))
+        assertFalse(normalized.contains("\r\n\r\n"))
+        assertEquals("v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\na=candidate:1 1 udp 1 192.168.1.146 8555 typ host\r\n", normalized)
     }
 
     @Test

@@ -56,7 +56,8 @@ object AppUpdateManager {
         43 to "1.8.7",
         44 to "1.8.8",
         45 to "1.9.0",
-        46 to "1.9.1"
+        46 to "1.9.1",
+        47 to "1.9.2"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -154,6 +155,13 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            47 -> listOf(
+                ChangeItem(
+                    title = "Native WebRTC WHEP Answer CRLF Fix",
+                    description = "Preserves trailing CRLF terminators on go2rtc WHEP SDP answers so org.webrtc.PeerConnection.setRemoteDescription succeeds cleanly on the first attempt, adds 5s fast-fail for hung Nest SDM calls, and improves WebRTC surface teardown ordering."
+                )
+            )
+
             46 -> listOf(
                 ChangeItem(
                     title = "Instant WebRTC Engine Pre-Warm & Fast LAN ICE",
