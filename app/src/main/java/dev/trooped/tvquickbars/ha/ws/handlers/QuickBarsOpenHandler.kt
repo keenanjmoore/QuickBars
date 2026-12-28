@@ -1,6 +1,7 @@
 package dev.trooped.tvquickbars.ha.ws.handlers
 
 import android.util.Log
+import dev.trooped.tvquickbars.camera.CameraPipController
 import dev.trooped.tvquickbars.camera.CameraRequest
 import dev.trooped.tvquickbars.camera.PipAction
 import dev.trooped.tvquickbars.ha.ws.HaClientBridge
