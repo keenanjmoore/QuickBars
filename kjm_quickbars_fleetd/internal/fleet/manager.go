@@ -1119,6 +1119,9 @@ func BuildSleepSafeRebindCmd(serviceComponent string, force bool) string {
 		`sleep 1; ` +
 		`settings put secure enabled_accessibility_services "${filtered:+$filtered:}$svc"; ` +
 		`settings put secure accessibility_enabled 1; ` +
+		`sleep 1; ` +
+		`am broadcast --include-stopped-packages -a dev.trooped.tvquickbars.ADB_PROVISION ` +
+		`-n dev.trooped.tvquickbars/.receivers.AdbProvisionReceiver --ez persistent true >/dev/null 2>&1 || true; ` +
 		`echo "REBOUND"`
 }
 
