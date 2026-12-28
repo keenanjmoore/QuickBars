@@ -37,10 +37,14 @@ func TestBuildSleepSafeRebindCmd(t *testing.T) {
 	safe := BuildSleepSafeRebindCmd(DefaultA11yComponent, false)
 	for _, want := range []string{
 		"mWakefulness=",
+		"pidof dev.trooped.tvquickbars",
+		"--include-stopped-packages",
 		"SKIP_ASLEEP",
 		"com.plexapp.android",
 		"DEFER_PLEX",
-		DefaultA11yComponent,
+		"dev.trooped.tvquickbars/dev.trooped.tvquickbars.services.QuickBarService",
+		"dev.trooped.tvquickbars/*",
+		"com.spocky.projengmenu/com.spocky.projengmenu.services.ProjectivyAccessibilityService",
 		"settings put secure accessibility_enabled 1",
 	} {
 		if !strings.Contains(safe, want) {
@@ -69,13 +73,23 @@ func TestBuildApkPullAndInstallCmds(t *testing.T) {
 	inst := BuildApkInstallCmd(DefaultProvisionComp, DefaultProvisionAct)
 	for _, want := range []string{
 		"pm install -r -f /data/local/tmp/q.apk",
-		"dev.trooped.tvquickbars.ADB_PROVISION",
-		"dev.trooped.tvquickbars/.receivers.AdbProvisionReceiver",
-		"--ez persistent true",
+		"am broadcast --include-stopped-packages -a dev.trooped.tvquickbars.ADB_PROVISION -n dev.trooped.tvquickbars/.receivers.AdbProvisionReceiver --ez persistent true",
 	} {
 		if !strings.Contains(inst, want) {
 			t.Fatalf("missing %q in install cmd: %s", want, inst)
 		}
+	}
+}
+
+func TestBuildLocatorCmd(t *testing.T) {
+	if got := BuildLocatorCmd("shield", "start", ""); got != "am start -n com.nvidia.remotelocator/.ShieldRemoteLocatorActivity" {
+		t.Fatalf("unexpected shield start cmd: %s", got)
+	}
+	if got := BuildLocatorCmd("shield", "stop", ""); got != "am broadcast -a com.nvidia.action.LOCATE_ACCESSORIES_STOP -n com.nvidia.blakepairing/.receivers.LocatorReceiver" {
+		t.Fatalf("unexpected shield stop cmd: %s", got)
+	}
+	if got := BuildLocatorCmd("sabrina", "stop", "AA:BB:CC"); !strings.Contains(got, DefaultLocatorComp+" --es mode stop --es mac AA:BB:CC") {
+		t.Fatalf("unexpected sabrina stop cmd: %s", got)
 	}
 }
 

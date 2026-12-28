@@ -25,7 +25,7 @@ import (
 
 const (
 	DefaultPackageName   = "dev.trooped.tvquickbars"
-	DefaultA11yComponent = "dev.trooped.tvquickbars/.services.QuickBarService"
+	DefaultA11yComponent = "dev.trooped.tvquickbars/dev.trooped.tvquickbars.services.QuickBarService"
 	DefaultProvisionComp = "dev.trooped.tvquickbars/.receivers.AdbProvisionReceiver"
 	DefaultProvisionAct  = "dev.trooped.tvquickbars.ADB_PROVISION"
 	DefaultLocatorComp   = "dev.antigravity.shieldlocator/.LocateActivity"
@@ -604,7 +604,7 @@ func (m *Manager) Locate(ctx context.Context, target, mode, mac string) ([]Actio
 		if useMAC == "" {
 			useMAC = dev.LocatorMAC
 		}
-		cmd := BuildLocatorCmd(cleanMode, useMAC)
+		cmd := BuildLocatorCmd(dev.DeviceType, cleanMode, useMAC)
 		out, transport, err := m.runADB(ctx, dev, cmd, false)
 		res.Transport = transport
 		res.Output = out
@@ -1053,12 +1053,17 @@ func serveOneRelayConn(conn net.Conn, localPath string, logger *slog.Logger) {
 }
 
 // BuildSleepSafeRebindCmd builds a POSIX shell command for Android that preserves all other
-// accessibility services (e.g., Projectivy), checks Awake/Plex unless forced, and cycles QuickBarService.
+// accessibility services (e.g., Projectivy), checks Awake/Plex unless forced, recovers stopped
+// headless services while asleep without mutating A11y, and cycles QuickBarService safely when awake.
 func BuildSleepSafeRebindCmd(serviceComponent string, force bool) string {
 	var guard string
 	if !force {
 		guard = `w=$(dumpsys power | grep -m1 'mWakefulness=' | tr -d '\r'); ` +
-			`case "$w" in *Awake*) ;; *) echo "SKIP_ASLEEP:$w"; exit 0;; esac; ` +
+			`case "$w" in *Awake*) ;; *) ` +
+			`if [ -z "$(pidof dev.trooped.tvquickbars)" ]; then ` +
+			`am broadcast --include-stopped-packages -a dev.trooped.tvquickbars.ADB_PROVISION ` +
+			`-n dev.trooped.tvquickbars/.receivers.AdbProvisionReceiver --ez persistent true >/dev/null 2>&1 || true; ` +
+			`fi; echo "SKIP_ASLEEP:$w"; exit 0;; esac; ` +
 			`fg=$(dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp' | head -n2 | tr -d '\r'); ` +
 			`case "$fg" in *com.plexapp.android*) echo "DEFER_PLEX"; exit 0;; esac; `
 	}
@@ -1067,7 +1072,14 @@ func BuildSleepSafeRebindCmd(serviceComponent string, force bool) string {
 		`cur=$(settings get secure enabled_accessibility_services | tr -d '\r'); ` +
 		`[ "$cur" = "null" ] && cur=""; ` +
 		`filtered=""; OLDIFS="$IFS"; IFS=":"; ` +
-		`for s in $cur; do [ -n "$s" ] && [ "$s" != "$svc" ] && filtered="${filtered:+$filtered:}$s"; done; ` +
+		`for s in $cur; do ` +
+		`case "$s" in ` +
+		`""|null|dev.trooped.tvquickbars/*) continue ;; ` +
+		`"com.spocky.projengmenu/.services.ProjectivyAccessibilityService") ` +
+		`s="com.spocky.projengmenu/com.spocky.projengmenu.services.ProjectivyAccessibilityService" ;; ` +
+		`esac; ` +
+		`filtered="${filtered:+$filtered:}$s"; ` +
+		`done; ` +
 		`IFS="$OLDIFS"; ` +
 		`settings put secure enabled_accessibility_services "$filtered"; ` +
 		`sleep 1; ` +
@@ -1086,22 +1098,33 @@ func BuildApkPullCmd(advertiseHost string, port int, expectedSHA256 string) stri
 	)
 }
 
-// BuildApkInstallCmd installs /data/local/tmp/q.apk onto internal flash (-r -f) and restarts QuickBars headless HA connection.
+// BuildApkInstallCmd installs /data/local/tmp/q.apk onto internal flash (-r -f) and wakes QuickBars headless HA connection.
 func BuildApkInstallCmd(provisionComponent, provisionAction string) string {
 	return fmt.Sprintf(
 		`out=$(pm install -r -f /data/local/tmp/q.apk 2>&1); rc=$?; rm -f /data/local/tmp/q.apk; echo "PM_RC=$rc $out"; `+
-			`if [ "$rc" -eq 0 ]; then am broadcast -a %s -n %s --ez persistent true >/dev/null 2>&1; fi`,
+			`if [ "$rc" -eq 0 ]; then am broadcast --include-stopped-packages -a %s -n %s --ez persistent true >/dev/null 2>&1; fi`,
 		provisionAction, provisionComponent,
 	)
 }
 
-// BuildLocatorCmd builds the LocateActivity ADB invocation command.
-func BuildLocatorCmd(mode, mac string) string {
-	cmd := fmt.Sprintf(`am start -n %s --es mode %s`, DefaultLocatorComp, mode)
-	if mac != "" {
-		cmd += fmt.Sprintf(` --es mac %s`, mac)
+// BuildLocatorCmd builds the Shield native locator or Sabrina ShieldLocator ADB invocation command.
+func BuildLocatorCmd(deviceType, mode, mac string) string {
+	dt := strings.ToLower(strings.TrimSpace(deviceType))
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m != "stop" {
+		m = "start"
 	}
-	return cmd
+	if dt == "sabrina" {
+		cmd := fmt.Sprintf(`am start -n %s --es mode %s`, DefaultLocatorComp, m)
+		if mac != "" {
+			cmd += fmt.Sprintf(` --es mac %s`, mac)
+		}
+		return cmd
+	}
+	if m == "stop" {
+		return `am broadcast -a com.nvidia.action.LOCATE_ACCESSORIES_STOP -n com.nvidia.blakepairing/.receivers.LocatorReceiver`
+	}
+	return `am start -n com.nvidia.remotelocator/.ShieldRemoteLocatorActivity`
 }
 
 // BuildLocatorStatusCmd reports Shield Locator install & accessibility state.
