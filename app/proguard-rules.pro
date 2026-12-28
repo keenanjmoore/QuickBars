@@ -17,6 +17,10 @@
 # Keep Media3 RTSP reflection targets
 -keep class androidx.media3.exoplayer.rtsp.** { *; }
 
+# Keep WebRTC JNI classes & observers invoked from native C++
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+
 # Strip verbose/debug logging calls in release builds
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int);

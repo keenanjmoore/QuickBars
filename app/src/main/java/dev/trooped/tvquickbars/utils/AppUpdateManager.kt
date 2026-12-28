@@ -54,7 +54,8 @@ object AppUpdateManager {
         41 to "1.8.5",
         42 to "1.8.6",
         43 to "1.8.7",
-        44 to "1.8.8"
+        44 to "1.8.8",
+        45 to "1.9.0"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -152,6 +153,17 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            45 -> listOf(
+                ChangeItem(
+                    title = "Native WebRTC WHEP Streaming (<500ms TTFF)",
+                    description = "Adds hardware-decoded org.webrtc WHEP playback directly against the Go fleet sidecar gateway for near-instant Reolink and zero-transcode Nest H.264 camera pop-ups with seamless RTSP and MJPEG fallbacks."
+                ),
+                ChangeItem(
+                    title = "Stream Pre-Warming, <2ms RAM Snapshots & 2x2 Shield Quad",
+                    description = "Pre-warms RTSP sub-streams and caches fresh JPEGs in RAM on the sidecar, trims ExoPlayer low-latency start buffers to 32ms, fast-fails offline Nest cameras in <350ms, and upgrades Shields to hardware 2x2 quad grids."
+                )
+            )
+
             44 -> listOf(
                 ChangeItem(
                     title = "Baseline Profiles, Pure Compose Settings & Instant Launch",

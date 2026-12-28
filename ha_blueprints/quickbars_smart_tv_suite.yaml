@@ -1,7 +1,7 @@
 blueprint:
-  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.8.8)"
+  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.9.0)"
   description: >
-    All-in-one kjm Quickbars v1.8.8 Smart TV automation blueprint unifying motion & doorbell camera RTSP/HA-proxy
+    All-in-one kjm Quickbars v1.9.0 Smart TV automation blueprint unifying motion & doorbell camera WebRTC/RTSP/HA-proxy
     PiP pop-ups, snapshot-first frame preloading, non-overlapping corner collision resolution, 2-Cam Split Dock
     & Auto Quad View, awake-only targeting (with Sabrina Google TV fleet support), detection-class accent borders,
     cross-sensor dedup, night/cinema ambient opacity dimming, Guest Privacy Mode, full HUD styling,
@@ -203,9 +203,9 @@ blueprint:
           selector:
             object: {}
 
-    # ── 4. PiP Visual Styling & HUD (kjm Quickbars v1.8.8) ─────────────────────
+    # ── 4. PiP Visual Styling & HUD (kjm Quickbars v1.9.0) ─────────────────────
     pip_appearance:
-      name: "4. PiP Visual Styling & HUD (v1.8)"
+      name: "4. PiP Visual Styling & HUD (v1.9)"
       icon: mdi:palette-outline
       collapsed: true
       input:
@@ -1091,37 +1091,93 @@ actions:
                   - condition: template
                     value_template: "{{ use_auto_quad }}"
                 sequence:
-                  - event: quickbars.open
-                    event_data:
-                      target_ids: "{{ target_app_ids }}"
-                      rtsp_url: "rtsp://{{ go2rtc_host }}/{{ quad_stream }}"
-                      position: top_right
-                      slot: "TOP_RIGHT"
-                      size: "{{ eff_quad_size }}"
-                      aspect_ratio: !input aspect_ratio
-                      auto_hide: "{{ [eff_auto_hide | int, 45] | max }}"
-                      show_title: !input show_title
-                      camera_title: "Security Quad View"
-                      show_live_badge: "{{ show_live_flag }}"
-                      show_timestamp: "{{ show_ts_flag }}"
-                      show_countdown_bar: "{{ show_bar_flag }}"
-                      border_color: "{{ eff_border }}"
-                      border_width_dp: "{{ border_w | int }}"
-                      corner_radius_dp: "{{ corner_r | int }}"
-                      opacity: "{{ eff_opacity | float }}"
-                      fade_to_opacity: "{{ eff_fade_end }}"
-                      margin_dp: "{{ edge_margin | int }}"
-                      show_toast: "{{ show_toast_flag }}"
-                      allow_multiple: false
-                      mute_audio: true
-                      rtsp_transport: !input rtsp_transport
-                      rtsp_latency: !input rtsp_latency
-                      software_decoder: !input software_decoder
-                      on_retrigger: extend
-                      auto_close_on_sleep: !input auto_close_on_sleep
-                      subtitle_safe: "{{ subtitle_safe_flag }}"
-                      priority: "{{ eff_prio }}"
-                      speak_text: "{{ eff_speak }}"
+                  - variables:
+                      quad_grid_targets: "{{ target_app_ids | reject('in', ['SABRTV01']) | list }}"
+                      quad_mosaic_targets: "{{ target_app_ids | select('in', ['SABRTV01']) | list }}"
+                      quad_grid_cams:
+                        - rtsp_url: "rtsp://{{ go2rtc_host }}/front_door"
+                          snapshot_entity: "camera.front_door_bell_fluent"
+                          title: "Front Door"
+                        - rtsp_url: "rtsp://{{ go2rtc_host }}/porch_left"
+                          snapshot_entity: "camera.porch_fluent_lens_0"
+                          title: "Porch Left"
+                        - rtsp_url: "rtsp://{{ go2rtc_host }}/grill_corner_left"
+                          snapshot_entity: "camera.backyard_grill_corner_fluent_lens_0"
+                          title: "Grill Left"
+                        - rtsp_url: "rtsp://{{ go2rtc_host }}/grill_corner_right"
+                          snapshot_entity: "camera.backyard_grill_corner_fluent_lens_1"
+                          title: "Grill Right"
+                  - if:
+                      - condition: template
+                        value_template: "{{ quad_grid_targets | length > 0 }}"
+                    then:
+                      - event: quickbars.open
+                        event_data:
+                          target_ids: "{{ quad_grid_targets }}"
+                          cameras: "{{ quad_grid_cams }}"
+                          layout: grid
+                          position: top_right
+                          slot: "TOP_RIGHT"
+                          size: "{{ eff_quad_size }}"
+                          aspect_ratio: !input aspect_ratio
+                          auto_hide: "{{ [eff_auto_hide | int, 45] | max }}"
+                          show_title: !input show_title
+                          camera_title: "Security Quad View"
+                          show_live_badge: "{{ show_live_flag }}"
+                          show_timestamp: "{{ show_ts_flag }}"
+                          show_countdown_bar: "{{ show_bar_flag }}"
+                          border_color: "{{ eff_border }}"
+                          border_width_dp: "{{ border_w | int }}"
+                          corner_radius_dp: "{{ corner_r | int }}"
+                          opacity: "{{ eff_opacity | float }}"
+                          fade_to_opacity: "{{ eff_fade_end }}"
+                          margin_dp: "{{ edge_margin | int }}"
+                          show_toast: "{{ show_toast_flag }}"
+                          allow_multiple: false
+                          mute_audio: true
+                          rtsp_transport: !input rtsp_transport
+                          rtsp_latency: !input rtsp_latency
+                          software_decoder: !input software_decoder
+                          on_retrigger: extend
+                          auto_close_on_sleep: !input auto_close_on_sleep
+                          subtitle_safe: "{{ subtitle_safe_flag }}"
+                          priority: "{{ eff_prio }}"
+                          speak_text: "{{ eff_speak }}"
+                  - if:
+                      - condition: template
+                        value_template: "{{ quad_mosaic_targets | length > 0 }}"
+                    then:
+                      - event: quickbars.open
+                        event_data:
+                          target_ids: "{{ quad_mosaic_targets }}"
+                          rtsp_url: "rtsp://{{ go2rtc_host }}/{{ quad_stream }}"
+                          position: top_right
+                          slot: "TOP_RIGHT"
+                          size: "{{ eff_quad_size }}"
+                          aspect_ratio: !input aspect_ratio
+                          auto_hide: "{{ [eff_auto_hide | int, 45] | max }}"
+                          show_title: !input show_title
+                          camera_title: "Security Quad View"
+                          show_live_badge: "{{ show_live_flag }}"
+                          show_timestamp: "{{ show_ts_flag }}"
+                          show_countdown_bar: "{{ show_bar_flag }}"
+                          border_color: "{{ eff_border }}"
+                          border_width_dp: "{{ border_w | int }}"
+                          corner_radius_dp: "{{ corner_r | int }}"
+                          opacity: "{{ eff_opacity | float }}"
+                          fade_to_opacity: "{{ eff_fade_end }}"
+                          margin_dp: "{{ edge_margin | int }}"
+                          show_toast: "{{ show_toast_flag }}"
+                          allow_multiple: false
+                          mute_audio: true
+                          rtsp_transport: !input rtsp_transport
+                          rtsp_latency: !input rtsp_latency
+                          software_decoder: !input software_decoder
+                          on_retrigger: extend
+                          auto_close_on_sleep: !input auto_close_on_sleep
+                          subtitle_safe: "{{ subtitle_safe_flag }}"
+                          priority: "{{ eff_prio }}"
+                          speak_text: "{{ eff_speak }}"
               - conditions:
                   - condition: template
                     value_template: "{{ use_split_dock }}"

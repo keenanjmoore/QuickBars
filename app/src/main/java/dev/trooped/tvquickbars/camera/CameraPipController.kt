@@ -426,21 +426,28 @@ class CameraPipController(
                 stripGo2RtcQueryIfNeeded(sanitizeRtspUserInfo(it))
             }
             val mute = if (index > 0) true else (subReq.muteAudio ?: req.muteAudio ?: false)
+            val mergedSubReq = subReq.copy(
+                muteAudio = mute,
+                rtspTransport = subReq.rtspTransport ?: req.rtspTransport,
+                rtspLatency = subReq.rtspLatency ?: req.rtspLatency,
+                useSoftwareDecoder = subReq.useSoftwareDecoder ?: req.useSoftwareDecoder,
+                preferWebRtc = subReq.preferWebRtc ?: req.preferWebRtc
+            )
             val subSpec = if (safeRtsp != null) {
-                val ent = subReq.cameraEntity?.takeIf { it.isNotBlank() }?.let {
-                    resolveCameraEntity(it, subReq.cameraAlias)
+                val ent = mergedSubReq.cameraEntity?.takeIf { it.isNotBlank() }?.let {
+                    resolveCameraEntity(it, mergedSubReq.cameraAlias)
                 }
                 if (ent != null) {
-                    buildCameraSpecWithOverrides(ent, subReq.copy(rtspUrl = safeRtsp, muteAudio = mute))
+                    buildCameraSpecWithOverrides(ent, mergedSubReq.copy(rtspUrl = safeRtsp))
                 } else {
-                    buildAdhocRtspSpec(subReq.copy(rtspUrl = safeRtsp, muteAudio = mute))
+                    buildAdhocRtspSpec(mergedSubReq.copy(rtspUrl = safeRtsp))
                 }
             } else {
                 val entity = resolveCameraEntity(
-                    cameraEntityId = subReq.cameraEntity?.takeIf { it.isNotBlank() },
-                    aliasOrName = subReq.cameraAlias?.takeIf { it.isNotBlank() }
+                    cameraEntityId = mergedSubReq.cameraEntity?.takeIf { it.isNotBlank() },
+                    aliasOrName = mergedSubReq.cameraAlias?.takeIf { it.isNotBlank() }
                 ) ?: continue
-                buildCameraSpecWithOverrides(entity, subReq.copy(muteAudio = mute))
+                buildCameraSpecWithOverrides(entity, mergedSubReq)
             }
             if (seenIds.add(subSpec.entityId)) {
                 subSpecs.add(subSpec)
@@ -673,7 +680,13 @@ class CameraPipController(
         lifecycleOwner.create()
 
         val openedAtElapsedMs = SystemClock.elapsedRealtime()
-        prefetchSnapshotAsync(spec.snapshotUrl, spec.authToken)
+        if (spec.isGroup && spec.groupSpecs.isNotEmpty()) {
+            spec.groupSpecs.forEach { child ->
+                prefetchSnapshotWithFallbackAsync(child.fastSnapshotUrl, child.snapshotUrl, child.authToken)
+            }
+        } else {
+            prefetchSnapshotWithFallbackAsync(spec.fastSnapshotUrl, spec.snapshotUrl, spec.authToken)
+        }
 
         val hideRunnable = Runnable { hide(slotKey) }
         val countdownResetMs = mutableStateOf(System.currentTimeMillis())
@@ -937,24 +950,42 @@ class CameraPipController(
         }
     }
 
-    private fun prefetchSnapshotAsync(snapshotUrl: String?, authToken: String?) {
-        if (snapshotUrl.isNullOrBlank()) return
+    private fun prefetchSnapshotWithFallbackAsync(
+        fastSnapshotUrl: String?,
+        snapshotUrl: String?,
+        authToken: String?
+    ) {
+        if (fastSnapshotUrl.isNullOrBlank() && snapshotUrl.isNullOrBlank()) return
         ioScope.launch {
-            try {
-                val sep = if (snapshotUrl.contains('?')) '&' else '?'
-                val reqBuilder = Request.Builder().url("${snapshotUrl}${sep}t=${System.currentTimeMillis()}")
-                if (!authToken.isNullOrBlank()) {
-                    reqBuilder.header("Authorization", "Bearer $authToken")
-                }
-                SharedHttpClients.mediaFetch.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val bytes = resp.body?.bytes()
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            putPrefetchedSnapshot(snapshotUrl, bytes)
+            if (!fastSnapshotUrl.isNullOrBlank()) {
+                val okFast = runCatching {
+                    fastFrameHttpClient.newCall(Request.Builder().url(fastSnapshotUrl).build()).execute().use { resp ->
+                        val bytes = if (resp.isSuccessful) resp.body?.bytes() else null
+                        if (isValidJpegBytes(bytes)) {
+                            putPrefetchedSnapshot(fastSnapshotUrl, bytes!!)
+                            true
+                        } else false
+                    }
+                }.getOrDefault(false)
+                if (okFast) return@launch
+            }
+            if (!snapshotUrl.isNullOrBlank()) {
+                runCatching {
+                    val sep = if (snapshotUrl.contains('?')) '&' else '?'
+                    val reqBuilder = Request.Builder().url("${snapshotUrl}${sep}t=${System.currentTimeMillis()}")
+                    if (!authToken.isNullOrBlank()) {
+                        reqBuilder.header("Authorization", "Bearer $authToken")
+                    }
+                    SharedHttpClients.mediaFetch.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val bytes = resp.body?.bytes()
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                putPrefetchedSnapshot(snapshotUrl, bytes)
+                            }
                         }
                     }
                 }
-            } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -1049,6 +1080,10 @@ class CameraPipController(
             ?: req.cameraEntity?.takeIf { it.startsWith("camera.", ignoreCase = true) }
         val (snapshot, snapshotToken) = buildHaSnapshotUrlAndToken(snapshotEntityId)
         val fallbackMjpeg = buildHaMjpegUrl(snapshotEntityId)
+        val preferWebRtc = req.preferWebRtc ?: true
+        val (derivedWebRtc, derivedFastSnap) = deriveFleetdEndpoints(sanitized, preferWebRtc = preferWebRtc)
+        val resolvedWebRtcUrl = req.webrtcUrl?.takeIf { it.isNotBlank() }
+            ?: if (preferWebRtc) derivedWebRtc else null
 
         return applyVisualOptions(
             CameraPipSpec(
@@ -1069,7 +1104,9 @@ class CameraPipController(
                 fallbackMjpegUrl = fallbackMjpeg,
                 isFullscreen = resolvedSizeKey == "fullscreen",
                 cid = req.cid,
-                actions = req.actions
+                actions = req.actions,
+                webrtcUrl = resolvedWebRtcUrl,
+                fastSnapshotUrl = derivedFastSnap
             ),
             req
         )
@@ -1236,6 +1273,32 @@ class CameraPipController(
 
     internal companion object {
         private val snapshotCache = ConcurrentHashMap<String, Pair<Long, ByteArray>>()
+        private val validStreamNameRegex = Regex("^[A-Za-z0-9_]+$")
+
+        /**
+         * Derives local `kjm_quickbars_fleetd` (`:8788`) WHEP WebRTC + `<2ms` RAM JPEG endpoints
+         * for `go2rtc` `:8554/<stream>` RTSP URLs using pure JVM [java.net.URI] parsing.
+         */
+        internal fun deriveFleetdEndpoints(
+            rtspUrl: String?,
+            preferWebRtc: Boolean = true,
+            fleetdPort: Int = 8788
+        ): Pair<String?, String?> {
+            val raw = rtspUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null to null
+            if (!raw.startsWith("rtsp://", ignoreCase = true)) return null to null
+            val uri = runCatching { java.net.URI(sanitizeRtspUserInfo(raw)) }.getOrNull() ?: return null to null
+            val host = uri.host?.takeIf { it.isNotBlank() } ?: return null to null
+            if (uri.port != 8554) return null to null
+            val stream = uri.path?.trimStart('/')?.substringBefore('/')?.trim() ?: return null to null
+            if (!validStreamNameRegex.matches(stream)) return null to null
+            val webrtc = if (preferWebRtc) "http://$host:$fleetdPort/api/v1/webrtc?src=$stream" else null
+            val fastSnap = if (stream.equals("quad_mosaic", ignoreCase = true)) {
+                null
+            } else {
+                "http://$host:$fleetdPort/api/v1/frame/$stream"
+            }
+            return webrtc to fastSnap
+        }
 
         internal fun baseDimensionsForSizeKey(sizeKey: String): Pair<Int, Int> = when (sizeKey.lowercase()) {
             "small" -> 200 to 112
@@ -1467,6 +1530,15 @@ class CameraPipController(
             muteAudio = req.muteAudio ?: false
         )
 
+        val preferWebRtc = req.preferWebRtc ?: true
+        val (derivedWebRtc, derivedFastSnap) = if (rtsp != null) {
+            deriveFleetdEndpoints(rtsp, preferWebRtc = preferWebRtc)
+        } else {
+            null to null
+        }
+        val resolvedWebRtcUrl = req.webrtcUrl?.takeIf { it.isNotBlank() }
+            ?: if (preferWebRtc) derivedWebRtc else null
+
         return applyVisualOptions(
             CameraPipSpec(
                 url = finalUrl,
@@ -1486,7 +1558,9 @@ class CameraPipController(
                 fallbackMjpegUrl = fallbackMjpeg,
                 isFullscreen = resolvedSizeKey == "fullscreen",
                 cid = req.cid,
-                actions = req.actions
+                actions = req.actions,
+                webrtcUrl = resolvedWebRtcUrl,
+                fastSnapshotUrl = derivedFastSnap
             ),
             req
         )

@@ -51,7 +51,11 @@ data class CameraRequest(
     val subtitleSafe: Boolean? = null,
 
     // ── v1.8.3 Popup Sleep / Force Bypass ───────────────
-    val force: Boolean = false
+    val force: Boolean = false,
+
+    // ── v1.9.0 Native WebRTC WHEP Overrides ─────────────
+    val webrtcUrl: String? = null,
+    val preferWebRtc: Boolean? = null
 ) {
     init {
         require(sizePxW == null || sizePxW > 0) { "sizePxW must be positive" }

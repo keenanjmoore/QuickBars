@@ -95,7 +95,7 @@ class QuickBarsOpenHandler : dev.trooped.tvquickbars.ha.ws.WsHandler {
         }
     }
 
-    private fun parseCameraRequest(obj: JSONObject): CameraRequest {
+    internal fun parseCameraRequest(obj: JSONObject): CameraRequest {
         val rtspFromEvent = if (obj.has("rtsp_url") && !obj.isNull("rtsp_url")) {
             obj.optString("rtsp_url", "").trim()
                 .takeIf { it.startsWith("rtsp://", ignoreCase = true) }
@@ -161,7 +161,9 @@ class QuickBarsOpenHandler : dev.trooped.tvquickbars.ha.ws.WsHandler {
             cid = obj.optString("cid", null)?.takeIf { it.isNotBlank() && !it.equals("null", true) },
             actions = parsedActions,
             subtitleSafe = if (obj.has("subtitle_safe") && !obj.isNull("subtitle_safe")) obj.optBoolean("subtitle_safe") else null,
-            force = obj.optBoolean("force", false)
+            force = obj.optBoolean("force", false),
+            webrtcUrl = obj.optString("webrtc_url", null)?.takeIf { it.isNotBlank() && !it.equals("null", true) },
+            preferWebRtc = if (obj.has("prefer_webrtc") && !obj.isNull("prefer_webrtc")) obj.optBoolean("prefer_webrtc") else null
         )
     }
 

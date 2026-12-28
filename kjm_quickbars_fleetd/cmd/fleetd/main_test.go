@@ -12,13 +12,19 @@ import (
 
 	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/fleet"
 	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/ha"
+	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/streamwarm"
 )
 
 func TestHealthzAndStatusEndpoints(t *testing.T) {
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	mgr := fleet.NewManager(ctx, fleet.Config{}, nil, nil, slog.Default())
 	haClient := ha.NewClient("http://127.0.0.1:8123", "", "tok", slog.Default())
-	h := newHTTPMux(mgr, haClient, true, time.Now().Add(-5*time.Second), slog.Default())
+	warmer := streamwarm.New(ctx, streamwarm.Config{
+		PersistentStreams: []string{},
+		Logger:            slog.Default(),
+	})
+	h := newHTTPMux(mgr, haClient, warmer, true, time.Now().Add(-5*time.Second), slog.Default())
 
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
@@ -53,5 +59,19 @@ func TestHealthzAndStatusEndpoints(t *testing.T) {
 	h.ServeHTTP(recBadJSON, reqBadJSON)
 	if recBadJSON.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 on malformed JSON POST /api/v1/rollout, got %d (%s)", recBadJSON.Code, recBadJSON.Body.String())
+	}
+
+	reqBadFrame := httptest.NewRequest(http.MethodGet, "/api/v1/frame/exec:id", nil)
+	recBadFrame := httptest.NewRecorder()
+	h.ServeHTTP(recBadFrame, reqBadFrame)
+	if recBadFrame.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid stream frame path, got %d", recBadFrame.Code)
+	}
+
+	reqBadWebrtc := httptest.NewRequest(http.MethodPost, "/api/v1/webrtc?src=exec:id", strings.NewReader("v=0"))
+	recBadWebrtc := httptest.NewRecorder()
+	h.ServeHTTP(recBadWebrtc, reqBadWebrtc)
+	if recBadWebrtc.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid stream webrtc query, got %d", recBadWebrtc.Code)
 	}
 }

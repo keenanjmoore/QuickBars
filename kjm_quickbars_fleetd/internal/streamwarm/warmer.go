@@ -1,0 +1,884 @@
+package streamwarm
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	DefaultRTSPAddr       = "127.0.0.1:8554"
+	DefaultGo2RTCAPIBase  = "http://127.0.0.1:1984"
+	DefaultPrewarmTTL     = 90 * time.Second
+	DefaultFrameMaxAge    = 15 * time.Second
+	DefaultFrameTick      = 1200 * time.Millisecond
+	DefaultRTSPReadDead   = 45 * time.Second
+	DefaultOPTIONSKeepalv = 25 * time.Second
+)
+
+// DefaultPersistentStreams are kept permanently warm on 127.0.0.1:8554 so Reolink sub-streams
+// immediately deliver an IDR keyframe + cached JPEG without waiting for camera RTSP setup.
+var DefaultPersistentStreams = []string{
+	"front_door",
+	"porch_left",
+	"porch_right",
+	"grill_corner_left",
+	"grill_corner_right",
+}
+
+// Config configures the stream Warmer, JPEG snapshot cache, and WHEP signaling proxy.
+type Config struct {
+	RTSPAddr          string
+	Go2RTCAPIBase     string
+	PersistentStreams []string
+	AnyTVAwake        func() bool
+	FrameInterval     time.Duration
+	FrameMaxAge       time.Duration
+	Logger            *slog.Logger
+}
+
+// Stats summarizes currently warm RTSP sessions and cached RAM snapshots.
+type Stats struct {
+	WarmStreams  []string `json:"warm_streams"`
+	WarmCount    int      `json:"warm_stream_count"`
+	CachedFrames int      `json:"cached_frames"`
+}
+
+type frameEntry struct {
+	data      []byte
+	fetchedAt time.Time
+}
+
+type streamWorker struct {
+	stream     string
+	persistent bool
+	warm       bool
+	expiresAt  time.Time
+	cancel     context.CancelFunc
+}
+
+// Warmer maintains persistent/TTL pure-Go RTSP TCP interleaved reader sessions against go2rtc,
+// an in-memory JPEG snapshot cache, and an allowlisted WHEP WebRTC signaling proxy.
+type Warmer struct {
+	rtspAddr          string
+	apiBase           string
+	persistentStreams []string
+	anyTVAwake        func() bool
+	frameInterval     time.Duration
+	frameMaxAge       time.Duration
+	logger            *slog.Logger
+	frameClient       *http.Client
+	webrtcClient      *http.Client
+
+	rootCtx context.Context
+
+	mu      sync.RWMutex
+	workers map[string]*streamWorker
+	frames  map[string]frameEntry
+}
+
+// New creates and starts a Warmer tied to ctx.
+func New(ctx context.Context, cfg Config) *Warmer {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(cfg.RTSPAddr) == "" {
+		cfg.RTSPAddr = DefaultRTSPAddr
+	}
+	if strings.TrimSpace(cfg.Go2RTCAPIBase) == "" {
+		cfg.Go2RTCAPIBase = DefaultGo2RTCAPIBase
+	} else {
+		cfg.Go2RTCAPIBase = strings.TrimRight(strings.TrimSpace(cfg.Go2RTCAPIBase), "/")
+	}
+	streams := cfg.PersistentStreams
+	if streams == nil {
+		streams = DefaultPersistentStreams
+	}
+	validPersist := make([]string, 0, len(streams))
+	for _, s := range streams {
+		if IsValidStreamName(s) {
+			validPersist = append(validPersist, s)
+		}
+	}
+	if cfg.FrameInterval <= 0 {
+		cfg.FrameInterval = DefaultFrameTick
+	}
+	if cfg.FrameMaxAge <= 0 {
+		cfg.FrameMaxAge = DefaultFrameMaxAge
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+
+	w := &Warmer{
+		rtspAddr:          cfg.RTSPAddr,
+		apiBase:           cfg.Go2RTCAPIBase,
+		persistentStreams: validPersist,
+		anyTVAwake:        cfg.AnyTVAwake,
+		frameInterval:     cfg.FrameInterval,
+		frameMaxAge:       cfg.FrameMaxAge,
+		logger:            cfg.Logger,
+		frameClient:       &http.Client{Timeout: 2500 * time.Millisecond},
+		webrtcClient:      &http.Client{Timeout: 10 * time.Second},
+		rootCtx:           ctx,
+		workers:           make(map[string]*streamWorker),
+		frames:            make(map[string]frameEntry),
+	}
+
+	for _, s := range w.persistentStreams {
+		w.startWorker(s, true, time.Time{})
+	}
+	if len(w.persistentStreams) > 0 {
+		go w.runFrameRefresher()
+	}
+	return w
+}
+
+// IsValidStreamName restricts stream names strictly to lowercase ASCII alphanumerics + underscores
+// (1..64 chars), blocking URLs, path traversal, query params, and go2rtc `exec:` sources.
+func IsValidStreamName(stream string) bool {
+	if len(stream) == 0 || len(stream) > 64 {
+		return false
+	}
+	for i := 0; i < len(stream); i++ {
+		c := stream[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if !isLower && !isDigit && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// MapWebRTCStream maps FFmpeg-wrapped RTSP stream names (e.g. `nest_garage`) onto direct raw WebRTC
+// streams (`nest_garage_raw`) while leaving native streams unchanged.
+func MapWebRTCStream(src string) string {
+	if strings.HasPrefix(src, "nest_") && !strings.HasSuffix(src, "_raw") {
+		return src + "_raw"
+	}
+	return src
+}
+
+// IsValidJPEG checks that b starts with JPEG SOI (0xFFD8) and ends with EOI (0xFFD9).
+func IsValidJPEG(b []byte) bool {
+	n := len(b)
+	return n > 4 && b[0] == 0xFF && b[1] == 0xD8 && b[n-2] == 0xFF && b[n-1] == 0xD9
+}
+
+// NestStreamForStateChange inspects a Home Assistant state transition and returns the matching
+// `nest_*_raw` stream to pre-warm on motion/chime events, or "" if unrelated.
+func NestStreamForStateChange(entityID, newState, oldState string) string {
+	id := strings.ToLower(strings.TrimSpace(entityID))
+	if id == "" {
+		return ""
+	}
+	ns := strings.ToLower(strings.TrimSpace(newState))
+	os := strings.ToLower(strings.TrimSpace(oldState))
+
+	switch {
+	case strings.HasPrefix(id, "binary_sensor."):
+		if ns != "on" || os == "on" {
+			return ""
+		}
+	case strings.HasPrefix(id, "event."):
+		if ns == "" || ns == "unavailable" || ns == "unknown" || os == "" || os == "unavailable" || ns == os {
+			return ""
+		}
+	default:
+		return ""
+	}
+
+	switch {
+	case strings.Contains(id, "garage_camera"):
+		return "nest_garage_camera_raw"
+	case strings.Contains(id, "garage"):
+		return "nest_garage_raw"
+	case strings.HasPrefix(id, "event.front_door_") || strings.Contains(id, "nest_front_door"):
+		return "nest_front_door_raw"
+	case strings.Contains(id, "backyard") && !strings.Contains(id, "grill_corner") && !strings.Contains(id, "relink"):
+		return "nest_backyard_raw"
+	case strings.Contains(id, "driveway"):
+		return "nest_driveway_raw"
+	case strings.Contains(id, "kitchen") && (strings.Contains(id, "motion") || strings.Contains(id, "person") || strings.Contains(id, "camera")):
+		return "nest_kitchen_raw"
+	case strings.Contains(id, "baby_room"):
+		return "nest_baby_room_raw"
+	default:
+		return ""
+	}
+}
+
+// Prewarm activates or extends an RTSP warmer session for stream for ttl (defaults to 90s).
+func (w *Warmer) Prewarm(stream string, ttl time.Duration) error {
+	if !IsValidStreamName(stream) {
+		return fmt.Errorf("invalid stream name %q", stream)
+	}
+	if ttl <= 0 {
+		ttl = DefaultPrewarmTTL
+	}
+	deadline := time.Now().Add(ttl)
+
+	w.mu.Lock()
+	if existing, ok := w.workers[stream]; ok {
+		if existing.persistent {
+			w.mu.Unlock()
+			return nil
+		}
+		if deadline.After(existing.expiresAt) {
+			existing.expiresAt = deadline
+		}
+		w.mu.Unlock()
+		return nil
+	}
+	w.mu.Unlock()
+
+	w.startWorker(stream, false, deadline)
+	return nil
+}
+
+// SnapshotStats returns the sorted list of currently warm streams and cached RAM frame count.
+func (w *Warmer) SnapshotStats() Stats {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+
+	warm := make([]string, 0, len(w.workers))
+	for name, wk := range w.workers {
+		if wk.warm {
+			warm = append(warm, name)
+		}
+	}
+	sort.Strings(warm)
+	return Stats{
+		WarmStreams:  warm,
+		WarmCount:    len(warm),
+		CachedFrames: len(w.frames),
+	}
+}
+
+// GetFrame returns a valid JPEG snapshot from the RAM cache (<2ms when fresh) or falls back
+// to go2rtc `/api/frame.jpeg?src=<stream>`.
+func (w *Warmer) GetFrame(ctx context.Context, stream string) (data []byte, hit bool, err error) {
+	if !IsValidStreamName(stream) {
+		return nil, false, fmt.Errorf("invalid stream name %q", stream)
+	}
+	mapped := MapWebRTCStream(stream)
+	if ctx == nil {
+		ctx = w.rootCtx
+	}
+
+	now := time.Now()
+	w.mu.RLock()
+	if ent, ok := w.frames[mapped]; ok && now.Sub(ent.fetchedAt) <= w.frameMaxAge && IsValidJPEG(ent.data) {
+		cp := make([]byte, len(ent.data))
+		copy(cp, ent.data)
+		w.mu.RUnlock()
+		return cp, true, nil
+	}
+	if mapped != stream {
+		if ent, ok := w.frames[stream]; ok && now.Sub(ent.fetchedAt) <= w.frameMaxAge && IsValidJPEG(ent.data) {
+			cp := make([]byte, len(ent.data))
+			copy(cp, ent.data)
+			w.mu.RUnlock()
+			return cp, true, nil
+		}
+	}
+	w.mu.RUnlock()
+
+	jpegBytes, fetchErr := w.fetchJPEG(ctx, mapped)
+	if fetchErr != nil {
+		return nil, false, fetchErr
+	}
+	w.mu.Lock()
+	w.frames[mapped] = frameEntry{data: jpegBytes, fetchedAt: time.Now()}
+	w.mu.Unlock()
+
+	cp := make([]byte, len(jpegBytes))
+	copy(cp, jpegBytes)
+	return cp, false, nil
+}
+
+// ProxyWebRTC validates stream, maps `nest_*` -> `nest_*_raw`, triggers a 90s Nest pre-warm,
+// and forwards the WHEP SDP offer to go2rtc `/api/webrtc?src=<mapped>`.
+func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, offerBody []byte) (int, string, []byte, error) {
+	if !IsValidStreamName(stream) {
+		return http.StatusBadRequest, "text/plain", nil, fmt.Errorf("invalid stream name %q", stream)
+	}
+	mapped := MapWebRTCStream(stream)
+	if strings.HasPrefix(mapped, "nest_") {
+		_ = w.Prewarm(mapped, DefaultPrewarmTTL)
+	}
+	if ctx == nil {
+		ctx = w.rootCtx
+	}
+	if strings.TrimSpace(contentType) == "" {
+		contentType = "application/sdp"
+	}
+
+	targetURL := fmt.Sprintf("%s/api/webrtc?src=%s", w.apiBase, url.QueryEscape(mapped))
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(offerBody))
+	if err != nil {
+		return http.StatusBadGateway, "text/plain", nil, err
+	}
+	req.Header.Set("Content-Type", contentType)
+
+	resp, err := w.webrtcClient.Do(req)
+	if err != nil {
+		return http.StatusBadGateway, "text/plain", nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if err != nil {
+		return http.StatusBadGateway, "text/plain", nil, err
+	}
+	respCT := resp.Header.Get("Content-Type")
+	if respCT == "" {
+		respCT = "application/sdp"
+	}
+	return resp.StatusCode, respCT, respBody, nil
+}
+
+func (w *Warmer) fetchJPEG(ctx context.Context, stream string) ([]byte, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+
+	targetURL := fmt.Sprintf("%s/api/frame.jpeg?src=%s", w.apiBase, url.QueryEscape(stream))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := w.frameClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("go2rtc frame HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, err
+	}
+	if !IsValidJPEG(body) {
+		return nil, errors.New("invalid jpeg SOI/EOI markers")
+	}
+	return body, nil
+}
+
+func (w *Warmer) runFrameRefresher() {
+	idx := 0
+	ticker := time.NewTicker(w.frameInterval)
+	defer ticker.Stop()
+
+	// Kick first refresh promptly after startup when awake.
+	for i := 0; i < len(w.persistentStreams); i++ {
+		if w.rootCtx.Err() != nil {
+			return
+		}
+		if w.anyTVAwake != nil && !w.anyTVAwake() {
+			break
+		}
+		stream := w.persistentStreams[i]
+		if jpg, err := w.fetchJPEG(w.rootCtx, stream); err == nil {
+			w.mu.Lock()
+			w.frames[stream] = frameEntry{data: jpg, fetchedAt: time.Now()}
+			w.mu.Unlock()
+		}
+	}
+
+	for {
+		select {
+		case <-w.rootCtx.Done():
+			return
+		case <-ticker.C:
+			if w.anyTVAwake != nil && !w.anyTVAwake() {
+				continue
+			}
+			stream := w.persistentStreams[idx%len(w.persistentStreams)]
+			idx++
+			jpg, err := w.fetchJPEG(w.rootCtx, stream)
+			if err == nil {
+				w.mu.Lock()
+				w.frames[stream] = frameEntry{data: jpg, fetchedAt: time.Now()}
+				w.mu.Unlock()
+			}
+		}
+	}
+}
+
+func (w *Warmer) startWorker(stream string, persistent bool, expiresAt time.Time) {
+	wCtx, cancel := context.WithCancel(w.rootCtx)
+	wk := &streamWorker{
+		stream:     stream,
+		persistent: persistent,
+		expiresAt:  expiresAt,
+		cancel:     cancel,
+	}
+	w.mu.Lock()
+	if existing, ok := w.workers[stream]; ok {
+		w.mu.Unlock()
+		cancel()
+		if !existing.persistent && expiresAt.After(existing.expiresAt) {
+			w.mu.Lock()
+			existing.expiresAt = expiresAt
+			w.mu.Unlock()
+		}
+		return
+	}
+	w.workers[stream] = wk
+	w.mu.Unlock()
+
+	go w.runWorkerLoop(wCtx, wk)
+}
+
+func (w *Warmer) setWarm(stream string, warm bool) {
+	w.mu.Lock()
+	if wk, ok := w.workers[stream]; ok {
+		wk.warm = warm
+	}
+	w.mu.Unlock()
+}
+
+func (w *Warmer) isExpired(wk *streamWorker) bool {
+	if wk.persistent {
+		return false
+	}
+	w.mu.RLock()
+	exp := wk.expiresAt
+	w.mu.RUnlock()
+	return !exp.IsZero() && time.Now().After(exp)
+}
+
+func (w *Warmer) remainingTTL(wk *streamWorker) time.Duration {
+	if wk.persistent {
+		return 0
+	}
+	w.mu.RLock()
+	exp := wk.expiresAt
+	w.mu.RUnlock()
+	if exp.IsZero() {
+		return 0
+	}
+	rem := time.Until(exp)
+	if rem < time.Millisecond {
+		return time.Millisecond
+	}
+	return rem
+}
+
+func (w *Warmer) runWorkerLoop(ctx context.Context, wk *streamWorker) {
+	defer func() {
+		wk.cancel()
+		w.mu.Lock()
+		if cur, ok := w.workers[wk.stream]; ok && cur == wk {
+			delete(w.workers, wk.stream)
+		}
+		w.mu.Unlock()
+	}()
+
+	backoff := 2 * time.Second
+	failures := 0
+
+	for {
+		if ctx.Err() != nil || w.isExpired(wk) {
+			return
+		}
+
+		sessCtx, sessCancel := context.WithCancel(ctx)
+		var ttlWatch *time.Timer
+		if !wk.persistent {
+			go func() {
+				for {
+					rem := w.remainingTTL(wk)
+					ttlWatch = time.NewTimer(rem)
+					select {
+					case <-sessCtx.Done():
+						ttlWatch.Stop()
+						return
+					case <-ttlWatch.C:
+						if w.isExpired(wk) {
+							sessCancel()
+							return
+						}
+					}
+				}
+			}()
+		}
+
+		gotRTP, err := w.runOneRTSPSession(sessCtx, wk)
+		sessCancel()
+		w.setWarm(wk.stream, false)
+
+		if ctx.Err() != nil || w.isExpired(wk) {
+			return
+		}
+		if gotRTP {
+			backoff = 2 * time.Second
+			failures = 0
+		} else {
+			failures++
+		}
+
+		if err != nil {
+			var rtspErr *rtspStatusError
+			if !wk.persistent && errors.As(err, &rtspErr) && rtspErr.status >= 400 {
+				w.logger.Info("dynamic prewarm stopping cleanly on upstream error",
+					"stream", wk.stream, "rtsp_status", rtspErr.status)
+				return
+			}
+			if !wk.persistent && failures >= 2 {
+				w.logger.Warn("dynamic prewarm giving up after retries",
+					"stream", wk.stream, "err", err)
+				return
+			}
+			w.logger.Debug("rtsp warmer session ended, reconnecting",
+				"stream", wk.stream, "got_rtp", gotRTP, "backoff", backoff, "err", err)
+		}
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		if !gotRTP {
+			backoff = minDuration(backoff*2, 15*time.Second)
+		} else {
+			backoff = 2 * time.Second
+		}
+	}
+}
+
+type rtspStatusError struct {
+	method string
+	status int
+	reason string
+}
+
+func (e *rtspStatusError) Error() string {
+	return fmt.Sprintf("RTSP %s %d %s", e.method, e.status, e.reason)
+}
+
+func (w *Warmer) runOneRTSPSession(ctx context.Context, wk *streamWorker) (bool, error) {
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", w.rtspAddr)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+
+	stopWatch := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopWatch()
+
+	var writeMu sync.Mutex
+	sendReq := func(method, uri string, cseq int, extraHeaders map[string]string) error {
+		var sb strings.Builder
+		sb.WriteString(method)
+		sb.WriteByte(' ')
+		sb.WriteString(uri)
+		sb.WriteString(" RTSP/1.0\r\nCSeq: ")
+		sb.WriteString(strconv.Itoa(cseq))
+		sb.WriteString("\r\nUser-Agent: kjm-Quickbars-Warmer\r\n")
+		for k, v := range extraHeaders {
+			sb.WriteString(k)
+			sb.WriteString(": ")
+			sb.WriteString(v)
+			sb.WriteString("\r\n")
+		}
+		sb.WriteString("\r\n")
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_, err := io.WriteString(conn, sb.String())
+		return err
+	}
+
+	br := bufio.NewReaderSize(conn, 64*1024)
+	streamBase := fmt.Sprintf("rtsp://%s/%s", w.rtspAddr, wk.stream)
+	describeURI := streamBase + "?video"
+
+	_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	if err := sendReq("DESCRIBE", describeURI, 1, map[string]string{"Accept": "application/sdp"}); err != nil {
+		return false, err
+	}
+	status, reason, _, sdpBody, err := readRTSPResponse(br)
+	if err != nil {
+		return false, err
+	}
+	if status < 200 || status >= 300 {
+		return false, &rtspStatusError{method: "DESCRIBE", status: status, reason: reason}
+	}
+
+	ctrl := extractSDPControl(sdpBody)
+	setupURI := resolveControlURI(streamBase, ctrl)
+
+	_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	if err := sendReq("SETUP", setupURI, 2, map[string]string{
+		"Transport": "RTP/AVP/TCP;unicast;interleaved=0-1",
+	}); err != nil {
+		return false, err
+	}
+	status, reason, headers, _, err := readRTSPResponse(br)
+	if err != nil {
+		return false, err
+	}
+	if status < 200 || status >= 300 {
+		return false, &rtspStatusError{method: "SETUP", status: status, reason: reason}
+	}
+	sessionID := strings.TrimSpace(strings.SplitN(headers["session"], ";", 2)[0])
+
+	playHeaders := map[string]string{"Range": "npt=0.000-"}
+	if sessionID != "" {
+		playHeaders["Session"] = sessionID
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	if err := sendReq("PLAY", streamBase, 3, playHeaders); err != nil {
+		return false, err
+	}
+	status, reason, _, _, err = readRTSPResponse(br)
+	if err != nil {
+		return false, err
+	}
+	if status < 200 || status >= 300 {
+		return false, &rtspStatusError{method: "PLAY", status: status, reason: reason}
+	}
+
+	defer func() {
+		tdHeaders := map[string]string{}
+		if sessionID != "" {
+			tdHeaders["Session"] = sessionID
+		}
+		writeMu.Lock()
+		_ = conn.SetWriteDeadline(time.Now().Add(400 * time.Millisecond))
+		var sb strings.Builder
+		sb.WriteString("TEARDOWN ")
+		sb.WriteString(streamBase)
+		sb.WriteString(" RTSP/1.0\r\nCSeq: 9999\r\n")
+		for k, v := range tdHeaders {
+			sb.WriteString(k + ": " + v + "\r\n")
+		}
+		sb.WriteString("\r\n")
+		_, _ = io.WriteString(conn, sb.String())
+		writeMu.Unlock()
+	}()
+
+	// Periodic OPTIONS keepalive while stream is active.
+	kaCtx, kaCancel := context.WithCancel(ctx)
+	defer kaCancel()
+	go func() {
+		ticker := time.NewTicker(DefaultOPTIONSKeepalv)
+		defer ticker.Stop()
+		cseq := 4
+		for {
+			select {
+			case <-kaCtx.Done():
+				return
+			case <-ticker.C:
+				h := map[string]string{}
+				if sessionID != "" {
+					h["Session"] = sessionID
+				}
+				if err := sendReq("OPTIONS", streamBase, cseq, h); err != nil {
+					_ = conn.Close()
+					return
+				}
+				cseq++
+			}
+		}
+	}()
+
+	// Read interleaved TCP RTP packets ($) and ignore asynchronous RTSP OPTIONS responses.
+	gotRTP := false
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(DefaultRTSPReadDead))
+		firstByte, err := br.ReadByte()
+		if err != nil {
+			if ctx.Err() != nil {
+				return gotRTP, nil
+			}
+			return gotRTP, err
+		}
+		switch firstByte {
+		case '$':
+			var hdr [3]byte
+			if _, err := io.ReadFull(br, hdr[:]); err != nil {
+				return gotRTP, err
+			}
+			pktLen := int(binary.BigEndian.Uint16(hdr[1:3]))
+			if pktLen > 0 {
+				if _, err := io.CopyN(io.Discard, br, int64(pktLen)); err != nil {
+					return gotRTP, err
+				}
+			}
+			if !gotRTP {
+				gotRTP = true
+				w.setWarm(wk.stream, true)
+			}
+		case '\r', '\n':
+			continue
+		default:
+			if err := br.UnreadByte(); err != nil {
+				return gotRTP, err
+			}
+			_, _, _, _, err := readRTSPResponse(br)
+			if err != nil {
+				return gotRTP, err
+			}
+		}
+	}
+}
+
+func readRTSPResponse(br *bufio.Reader) (int, string, map[string]string, []byte, error) {
+	// Skip any early interleaved RTP frames arriving before a queued RTSP reply.
+	for {
+		b, err := br.ReadByte()
+		if err != nil {
+			return 0, "", nil, nil, err
+		}
+		if b == '$' {
+			var hdr [3]byte
+			if _, err := io.ReadFull(br, hdr[:]); err != nil {
+				return 0, "", nil, nil, err
+			}
+			pktLen := int(binary.BigEndian.Uint16(hdr[1:3]))
+			if pktLen > 0 {
+				if _, err := io.CopyN(io.Discard, br, int64(pktLen)); err != nil {
+					return 0, "", nil, nil, err
+				}
+			}
+			continue
+		}
+		if b == '\r' || b == '\n' {
+			continue
+		}
+		if err := br.UnreadByte(); err != nil {
+			return 0, "", nil, nil, err
+		}
+		break
+	}
+
+	statusLine, err := br.ReadString('\n')
+	if err != nil {
+		return 0, "", nil, nil, err
+	}
+	statusLine = strings.TrimRight(statusLine, "\r\n")
+	parts := strings.SplitN(statusLine, " ", 3)
+	if len(parts) < 2 {
+		return 0, "", nil, nil, fmt.Errorf("malformed RTSP status line: %q", statusLine)
+	}
+	code, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err != nil {
+		return 0, "", nil, nil, fmt.Errorf("invalid RTSP status code in %q: %w", statusLine, err)
+	}
+	reason := ""
+	if len(parts) == 3 {
+		reason = parts[2]
+	}
+
+	headers := make(map[string]string)
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return 0, "", nil, nil, err
+		}
+		trimmed := strings.TrimRight(line, "\r\n")
+		if trimmed == "" {
+			break
+		}
+		if k, v, ok := strings.Cut(trimmed, ":"); ok {
+			headers[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
+		}
+	}
+
+	var body []byte
+	if clStr, ok := headers["content-length"]; ok {
+		if cl, err := strconv.Atoi(clStr); err == nil && cl > 0 {
+			if cl > 1<<20 {
+				return 0, "", nil, nil, fmt.Errorf("RTSP content-length too large: %d", cl)
+			}
+			body = make([]byte, cl)
+			if _, err := io.ReadFull(br, body); err != nil {
+				return 0, "", nil, nil, err
+			}
+		}
+	}
+	return code, reason, headers, body, nil
+}
+
+func extractSDPControl(sdp []byte) string {
+	if len(sdp) == 0 {
+		return "trackID=0"
+	}
+	lines := strings.Split(string(sdp), "\n")
+	inVideo := false
+	fallbackMediaCtrl := ""
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "m=") {
+			inVideo = strings.HasPrefix(line, "m=video")
+			continue
+		}
+		if strings.HasPrefix(line, "a=control:") {
+			ctrl := strings.TrimSpace(strings.TrimPrefix(line, "a=control:"))
+			if ctrl == "" || ctrl == "*" {
+				continue
+			}
+			if inVideo {
+				return ctrl
+			}
+			if fallbackMediaCtrl == "" {
+				fallbackMediaCtrl = ctrl
+			}
+		}
+	}
+	if fallbackMediaCtrl != "" {
+		return fallbackMediaCtrl
+	}
+	return "trackID=0"
+}
+
+func resolveControlURI(streamBase, ctrl string) string {
+	ctrl = strings.TrimSpace(ctrl)
+	if ctrl == "" || ctrl == "*" {
+		return streamBase + "/trackID=0"
+	}
+	if strings.HasPrefix(strings.ToLower(ctrl), "rtsp://") {
+		if q := strings.IndexByte(ctrl, '?'); q >= 0 {
+			ctrl = ctrl[:q]
+		}
+		return ctrl
+	}
+	if q := strings.IndexByte(ctrl, '?'); q >= 0 {
+		ctrl = ctrl[:q]
+	}
+	return strings.TrimRight(streamBase, "/") + "/" + strings.TrimPrefix(ctrl, "/")
+}
+
+func minDuration(a, b time.Duration) time.Duration {
+	if a < b {
+		return a
+	}
+	return b
+}

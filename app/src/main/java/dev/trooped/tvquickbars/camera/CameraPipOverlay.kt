@@ -59,9 +59,66 @@ import java.io.InputStream
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
 private val PIP_CLOCK_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+internal val fastFrameHttpClient by lazy {
+    SharedHttpClients.mediaFetch.newBuilder()
+        .connectTimeout(800, TimeUnit.MILLISECONDS)
+        .readTimeout(1200, TimeUnit.MILLISECONDS)
+        .callTimeout(1500, TimeUnit.MILLISECONDS)
+        .build()
+}
+
+internal fun isValidJpegBytes(bytes: ByteArray?): Boolean =
+    bytes != null && bytes.size > 4 &&
+        (bytes[0].toInt() and 0xFF) == 0xFF &&
+        (bytes[1].toInt() and 0xFF) == 0xD8 &&
+        (bytes[bytes.size - 2].toInt() and 0xFF) == 0xFF &&
+        (bytes[bytes.size - 1].toInt() and 0xFF) == 0xD9
+
+internal suspend fun loadFastOrHaSnapshotBitmap(
+    fastSnapshotUrl: String?,
+    snapshotUrl: String?,
+    authToken: String?,
+    targetPxW: Int,
+    targetPxH: Int
+): Bitmap? = withContext(Dispatchers.IO) {
+    val fastBytes = if (!fastSnapshotUrl.isNullOrBlank()) {
+        CameraPipController.consumePrefetchedSnapshot(fastSnapshotUrl) ?: runCatching {
+            val req = Request.Builder().url(fastSnapshotUrl).build()
+            fastFrameHttpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.bytes()?.takeIf { isValidJpegBytes(it) } else null
+            }
+        }.getOrNull()
+    } else null
+
+    val bytes = fastBytes ?: if (!snapshotUrl.isNullOrBlank()) {
+        CameraPipController.consumePrefetchedSnapshot(snapshotUrl) ?: runCatching {
+            val bustedUrl = appendCacheBuster(snapshotUrl, System.currentTimeMillis())
+            val reqBuilder = Request.Builder().url(bustedUrl)
+            if (!authToken.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer $authToken")
+            }
+            SharedHttpClients.mediaFetch.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.bytes() else null
+            }
+        }.getOrNull()
+    } else null
+
+    if (bytes == null || bytes.isEmpty()) return@withContext null
+    runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val sample = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            calculateInSampleSize(bounds.outWidth, bounds.outHeight, targetPxW, targetPxH)
+        } else 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }.getOrNull()
+}
 
 private fun parseBorderColor(hex: String?): Color? {
     val clean = hex?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -467,7 +524,7 @@ fun MultiCameraPipOverlay(
 }
 
 @Composable
-private fun PipLiveBadge(label: String = "LIVE", modifier: Modifier = Modifier) {
+internal fun PipLiveBadge(label: String = "LIVE", modifier: Modifier = Modifier) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -514,13 +571,49 @@ fun SingleCameraFeedView(
                 spec.url.endsWith(".mp4", ignoreCase = true)
         }
 
-        var fallbackToMjpeg by remember(spec.url) { mutableStateOf(false) }
+        var fallbackFromWebRtc by remember(spec.url, spec.webrtcUrl) { mutableStateOf(false) }
+        var fallbackToMjpeg by remember(spec.url, spec.webrtcUrl) { mutableStateOf(false) }
 
-        if (isExoStream && !fallbackToMjpeg) {
+        val useWebRtc = !spec.webrtcUrl.isNullOrBlank() &&
+            !spec.rtspProfile.useSoftwareDecoder &&
+            !fallbackFromWebRtc &&
+            !fallbackToMjpeg
+
+        if (useWebRtc) {
+            CameraWebRtcView(
+                webrtcUrl = spec.webrtcUrl!!,
+                rtspFallbackUrl = spec.url,
+                config = spec.rtspProfile,
+                snapshotUrl = spec.snapshotUrl,
+                fastSnapshotUrl = spec.fastSnapshotUrl,
+                authToken = spec.authToken,
+                showLiveBadge = spec.showLiveBadge,
+                aspectRatio = spec.aspectRatio,
+                targetPxW = targetPxW,
+                targetPxH = targetPxH,
+                openedAtElapsedMs = openedAtElapsedMs,
+                canFallbackToMjpeg = !spec.fallbackMjpegUrl.isNullOrBlank(),
+                onFallback = { immediateMjpeg ->
+                    if (immediateMjpeg && !spec.fallbackMjpegUrl.isNullOrBlank()) {
+                        Log.w("SingleCameraFeedView", "WebRTC fast-failed for ${spec.entityId}; falling back directly to HA MJPEG")
+                        fallbackToMjpeg = true
+                    } else {
+                        Log.w("SingleCameraFeedView", "WebRTC failed for ${spec.entityId}; falling back to RTSP")
+                        fallbackFromWebRtc = true
+                    }
+                },
+                onCodecActive = onCodecActive,
+                onSnapshotReady = onSnapshotReady,
+                onFirstFrameMs = onFirstFrameMs,
+                onPlaybackError = onPlaybackError,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (isExoStream && !fallbackToMjpeg) {
             CameraRtspView(
                 url = spec.url,
                 config = spec.rtspProfile,
                 snapshotUrl = spec.snapshotUrl,
+                fastSnapshotUrl = spec.fastSnapshotUrl,
                 authToken = spec.authToken,
                 showLiveBadge = spec.showLiveBadge,
                 useSurfaceView = useSurfaceView,
@@ -589,7 +682,7 @@ fun SingleCameraFeedView(
 }
 
 enum class StreamLatency(val minBufferMs: Int, val maxBufferMs: Int, val startBufferMs: Int, val rebufferMs: Int) {
-    LOW_LATENCY(minBufferMs = 300, maxBufferMs = 1500, startBufferMs = 150, rebufferMs = 250),
+    LOW_LATENCY(minBufferMs = 200, maxBufferMs = 1200, startBufferMs = 32, rebufferMs = 150),
     BALANCED(minBufferMs = 600, maxBufferMs = 3000, startBufferMs = 350, rebufferMs = 500),
     HIGH_STABILITY(minBufferMs = 1500, maxBufferMs = 6000, startBufferMs = 1000, rebufferMs = 1500)
 }
@@ -631,6 +724,7 @@ private fun CameraRtspView(
     url: String,
     config: RtspProfile,
     snapshotUrl: String? = null,
+    fastSnapshotUrl: String? = null,
     authToken: String? = null,
     showLiveBadge: Boolean = true,
     useSurfaceView: Boolean = false,
@@ -653,7 +747,7 @@ private fun CameraRtspView(
     var retryCount by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(0) }
     var isFirstFrameRendered by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(false) }
     var pendingRetry by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(false) }
-    var snapshotBmp by remember(snapshotUrl) { mutableStateOf<Bitmap?>(null) }
+    var snapshotBmp by remember(fastSnapshotUrl, snapshotUrl) { mutableStateOf<Bitmap?>(null) }
     var videoW by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(0) }
     var videoH by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(0) }
     val latestOnFirstFrame by rememberUpdatedState(onFirstFrameMs)
@@ -665,35 +759,16 @@ private fun CameraRtspView(
         }
     }
 
-    // Cache-busted snapshot-first fetch (uses prefetched bytes if ready; swaps bitmap on Main thread before recycling)
-    LaunchedEffect(snapshotUrl, authToken, targetPxW, targetPxH) {
-        if (snapshotUrl.isNullOrBlank()) return@LaunchedEffect
-        val prefetched = CameraPipController.consumePrefetchedSnapshot(snapshotUrl)
-        val decoded: Bitmap? = withContext(Dispatchers.IO) {
-            val bytes = prefetched ?: run {
-                try {
-                    val bustedUrl = appendCacheBuster(snapshotUrl, System.currentTimeMillis())
-                    val reqBuilder = Request.Builder().url(bustedUrl)
-                    if (!authToken.isNullOrBlank()) {
-                        reqBuilder.header("Authorization", "Bearer $authToken")
-                    }
-                    SharedHttpClients.mediaFetch.newCall(reqBuilder.build()).execute().use { resp ->
-                        if (resp.isSuccessful) resp.body?.bytes() else null
-                    }
-                } catch (_: Throwable) {
-                    null
-                }
-            }
-            if (bytes != null && bytes.isNotEmpty()) {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                val sample = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                    calculateInSampleSize(bounds.outWidth, bounds.outHeight, targetPxW, targetPxH)
-                } else 2
-                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            } else null
-        }
+    // Fast <2ms RAM sidecar snapshot first, falling back to cache-busted HA camera_proxy
+    LaunchedEffect(fastSnapshotUrl, snapshotUrl, authToken, targetPxW, targetPxH) {
+        if (fastSnapshotUrl.isNullOrBlank() && snapshotUrl.isNullOrBlank()) return@LaunchedEffect
+        val decoded = loadFastOrHaSnapshotBitmap(
+            fastSnapshotUrl = fastSnapshotUrl,
+            snapshotUrl = snapshotUrl,
+            authToken = authToken,
+            targetPxW = targetPxW,
+            targetPxH = targetPxH
+        )
         if (decoded != null) {
             val prev = snapshotBmp
             snapshotBmp = decoded
@@ -704,7 +779,7 @@ private fun CameraRtspView(
         }
     }
 
-    DisposableEffect(snapshotUrl) {
+    DisposableEffect(fastSnapshotUrl, snapshotUrl) {
         onDispose {
             val bmp = snapshotBmp
             snapshotBmp = null
@@ -751,7 +826,7 @@ private fun CameraRtspView(
                     if (config.latency == StreamLatency.LOW_LATENCY) {
                         setLiveConfiguration(
                             androidx.media3.common.MediaItem.LiveConfiguration.Builder()
-                                .setTargetOffsetMs(250)
+                                .setTargetOffsetMs(100)
                                 .setMaxPlaybackSpeed(1.06f)
                                 .build()
                         )
@@ -829,7 +904,12 @@ private fun CameraRtspView(
 
                             val isSdpFormatError = cause.contains("missing attribute fmtp", ignoreCase = true) ||
                                 error.cause is androidx.media3.common.ParserException
-                            if (canFallbackToMjpeg && (isSdpFormatError || retryCount >= 2)) {
+                            val isFastFailHttp = cause.contains("400") ||
+                                cause.contains("404") ||
+                                cause.contains("500") ||
+                                cause.contains("503") ||
+                                cause.contains("DESCRIBE", ignoreCase = true)
+                            if (canFallbackToMjpeg && (isSdpFormatError || retryCount >= 1 || isFastFailHttp)) {
                                 onFallbackToMjpeg()
                                 return
                             }

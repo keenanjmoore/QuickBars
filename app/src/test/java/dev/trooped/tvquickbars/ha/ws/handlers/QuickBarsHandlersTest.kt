@@ -154,10 +154,41 @@ class QuickBarsHandlersTest {
         assertTrue(AppUpdateManager.compareSemVer("v1.8.6", "1.8.5") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.8.7", "1.8.6") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.8.8", "1.8.7") > 0)
+        assertTrue(AppUpdateManager.compareSemVer("v1.9.0", "1.8.8") > 0)
         assertEquals(0, AppUpdateManager.compareSemVer("v1.8.0", "1.8.0"))
         assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
         assertEquals("1.8.7", AppUpdateManager.getVersionName(43))
         assertEquals("1.8.8", AppUpdateManager.getVersionName(44))
+        assertEquals("1.9.0", AppUpdateManager.getVersionName(45))
+    }
+
+    @Test
+    fun fleetd_endpoint_derivation_and_webrtc_request_parsing_work() {
+        assertEquals(
+            "http://192.168.1.146:8788/api/v1/webrtc?src=front_door" to "http://192.168.1.146:8788/api/v1/frame/front_door",
+            CameraPipController.deriveFleetdEndpoints("rtsp://192.168.1.146:8554/front_door")
+        )
+        assertEquals(
+            "http://192.168.1.146:8788/api/v1/webrtc?src=quad_mosaic" to null,
+            CameraPipController.deriveFleetdEndpoints("rtsp://192.168.1.146:8554/quad_mosaic")
+        )
+        assertEquals(
+            null to null,
+            CameraPipController.deriveFleetdEndpoints("rtsp://192.168.5.199:554/h264Preview_01_sub")
+        )
+        assertEquals(
+            null to "http://192.168.1.146:8788/api/v1/frame/front_door",
+            CameraPipController.deriveFleetdEndpoints("rtsp://192.168.1.146:8554/front_door", preferWebRtc = false)
+        )
+
+        val parsed = QuickBarsOpenHandler().parseCameraRequest(
+            JSONObject()
+                .put("rtsp_url", "rtsp://192.168.1.146:8554/nest_garage")
+                .put("webrtc_url", "http://192.168.1.146:8788/api/v1/webrtc?src=nest_garage")
+                .put("prefer_webrtc", false)
+        )
+        assertEquals("http://192.168.1.146:8788/api/v1/webrtc?src=nest_garage", parsed.webrtcUrl)
+        assertEquals(false, parsed.preferWebRtc)
     }
 
     @Test

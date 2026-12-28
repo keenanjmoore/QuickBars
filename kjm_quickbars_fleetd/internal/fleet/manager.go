@@ -177,6 +177,7 @@ type Manager struct {
 	cachedAPK      *CachedAPK
 	relayActive    bool
 	rolloutMu      sync.Mutex
+	stateObserver  func(entityID, newState, oldState string)
 	rootCtx        context.Context
 }
 
@@ -220,6 +221,32 @@ func NewManager(ctx context.Context, cfg Config, haClient *ha.Client, signer *ad
 	}
 }
 
+// SetStateObserver registers an optional hook invoked on HA state_changed updates.
+func (m *Manager) SetStateObserver(fn func(entityID, newState, oldState string)) {
+	m.mu.Lock()
+	m.stateObserver = fn
+	m.mu.Unlock()
+}
+
+// AnyTVAwake returns true when at least one configured TV reports display_on=true
+// (or before initial state sync populates device sensors).
+func (m *Manager) AnyTVAwake() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	sawSensor := false
+	for _, dev := range m.cfg.Devices {
+		st := m.states[dev.SensorEntity]
+		if st == nil {
+			continue
+		}
+		sawSensor = true
+		if disp, ok := boolAttr(st.Attributes, "display_on"); ok && disp {
+			return true
+		}
+	}
+	return !sawSensor
+}
+
 // SyncStates refreshes cached Home Assistant states once.
 func (m *Manager) SyncStates(ctx context.Context) error {
 	if m.ha == nil {
@@ -252,6 +279,7 @@ func (m *Manager) OnStateChanged(entityID string, newState, oldState *ha.State) 
 	m.states[entityID] = &stCopy
 
 	var triggerDev *DeviceConfig
+	obs := m.stateObserver
 	for i := range m.cfg.Devices {
 		dev := m.cfg.Devices[i]
 		if entityID != dev.SensorEntity && entityID != dev.ADBMediaPlayer {
@@ -278,6 +306,14 @@ func (m *Manager) OnStateChanged(entityID string, newState, oldState *ha.State) 
 		})
 	}
 	m.mu.Unlock()
+
+	if obs != nil {
+		oldStr := ""
+		if oldState != nil {
+			oldStr = oldState.State
+		}
+		obs(entityID, newState.State, oldStr)
+	}
 }
 
 func (m *Manager) shouldAutoRebindLocked(dev DeviceConfig, oldState, newState *ha.State) bool {

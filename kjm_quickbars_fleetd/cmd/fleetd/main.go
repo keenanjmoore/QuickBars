@@ -18,9 +18,10 @@ import (
 	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/adb"
 	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/fleet"
 	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/ha"
+	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/streamwarm"
 )
 
-const daemonVersion = "1.8.8"
+const daemonVersion = "1.9.0"
 
 type options struct {
 	ListenAddr    string               `json:"listen_addr"`
@@ -118,6 +119,20 @@ func main() {
 		Devices:       opts.Devices,
 	}, haClient, signer, logger)
 
+	warmer := streamwarm.New(rootCtx, streamwarm.Config{
+		RTSPAddr:      streamwarm.DefaultRTSPAddr,
+		Go2RTCAPIBase: streamwarm.DefaultGo2RTCAPIBase,
+		AnyTVAwake:    mgr.AnyTVAwake,
+		Logger:        logger,
+	})
+	mgr.SetStateObserver(func(entityID, newState, oldState string) {
+		if stream := streamwarm.NestStreamForStateChange(entityID, newState, oldState); stream != "" {
+			if err := warmer.Prewarm(stream, streamwarm.DefaultPrewarmTTL); err == nil {
+				logger.Info("event-driven Nest RTSP prewarm started", "entity", entityID, "stream", stream)
+			}
+		}
+	})
+
 	haClient.SetHandlers(mgr.OnStateChanged, mgr.OnFleetEvent)
 
 	// Start HA WebSocket subscriber + initial state sync + periodic resync.
@@ -144,7 +159,7 @@ func main() {
 	}()
 
 	startedAt := time.Now()
-	mux := newHTTPMux(mgr, haClient, signer != nil, startedAt, logger)
+	mux := newHTTPMux(mgr, haClient, warmer, signer != nil, startedAt, logger)
 	srv := &http.Server{
 		Addr:              opts.ListenAddr,
 		Handler:           mux,
@@ -171,7 +186,7 @@ func main() {
 	}
 }
 
-func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, adbKeyLoaded bool, startedAt time.Time, logger *slog.Logger) http.Handler {
+func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, warmer *streamwarm.Warmer, adbKeyLoaded bool, startedAt time.Time, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -187,17 +202,26 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, adbKeyLoaded bool, star
 		if haClient != nil {
 			wsErr = haClient.LastWSError()
 		}
+		var warmStats streamwarm.Stats
+		if warmer != nil {
+			warmStats = warmer.SnapshotStats()
+		} else {
+			warmStats.WarmStreams = []string{}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":              true,
-			"service":         "kjm_quickbars_fleetd",
-			"version":         daemonVersion,
-			"ha_ws_connected": wsConnected,
-			"ha_ws_error":     wsErr,
-			"adb_key_loaded":  adbKeyLoaded,
-			"uptime_sec":      int(time.Since(startedAt).Seconds()),
-			"online_tvs":      online,
-			"total_tvs":       len(statuses),
-			"cached_apk":      cachedAPK,
+			"ok":                true,
+			"service":           "kjm_quickbars_fleetd",
+			"version":           daemonVersion,
+			"ha_ws_connected":   wsConnected,
+			"ha_ws_error":       wsErr,
+			"adb_key_loaded":    adbKeyLoaded,
+			"uptime_sec":        int(time.Since(startedAt).Seconds()),
+			"online_tvs":        online,
+			"total_tvs":         len(statuses),
+			"cached_apk":        cachedAPK,
+			"warm_streams":      warmStats.WarmStreams,
+			"warm_stream_count": warmStats.WarmCount,
+			"cached_frames":     warmStats.CachedFrames,
 		})
 	})
 
@@ -207,13 +231,22 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, adbKeyLoaded bool, star
 		}
 		statuses, cachedAPK := mgr.SnapshotStatus()
 		wsConnected := haClient != nil && haClient.IsWSConnected()
+		var warmStats streamwarm.Stats
+		if warmer != nil {
+			warmStats = warmer.SnapshotStats()
+		} else {
+			warmStats.WarmStreams = []string{}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":              true,
-			"version":         daemonVersion,
-			"ha_ws_connected": wsConnected,
-			"adb_key_loaded":  adbKeyLoaded,
-			"devices":         statuses,
-			"cached_apk":      cachedAPK,
+			"ok":                true,
+			"version":           daemonVersion,
+			"ha_ws_connected":   wsConnected,
+			"adb_key_loaded":    adbKeyLoaded,
+			"devices":           statuses,
+			"cached_apk":        cachedAPK,
+			"warm_streams":      warmStats.WarmStreams,
+			"warm_stream_count": warmStats.WarmCount,
+			"cached_frames":     warmStats.CachedFrames,
 		})
 	})
 
@@ -347,6 +380,97 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, adbKeyLoaded bool, star
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": allOK(res), "results": res})
+	})
+
+	mux.HandleFunc("/api/v1/frame/", func(w http.ResponseWriter, r *http.Request) {
+		if warmer == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "stream warmer disabled"})
+			return
+		}
+		stream := strings.TrimPrefix(r.URL.Path, "/api/v1/frame/")
+		stream = strings.TrimSpace(strings.TrimSuffix(stream, ".jpg"))
+		if !streamwarm.IsValidStreamName(stream) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid stream name"})
+			return
+		}
+		jpg, hit, err := warmer.GetFrame(r.Context(), stream)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if hit {
+			w.Header().Set("X-Frame-Cache", "HIT")
+		} else {
+			w.Header().Set("X-Frame-Cache", "MISS")
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(jpg)
+	})
+
+	mux.HandleFunc("/api/v1/webrtc", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "use POST"})
+			return
+		}
+		if warmer == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "stream warmer disabled"})
+			return
+		}
+		src := strings.TrimSpace(r.URL.Query().Get("src"))
+		if !streamwarm.IsValidStreamName(src) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid or missing src query param"})
+			return
+		}
+		offer, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid request body"})
+			return
+		}
+		statusCode, respCT, respBody, err := warmer.ProxyWebRTC(r.Context(), src, r.Header.Get("Content-Type"), offer)
+		if err != nil {
+			writeJSON(w, statusCode, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", respCT)
+		w.WriteHeader(statusCode)
+		_, _ = w.Write(respBody)
+	})
+
+	mux.HandleFunc("/api/v1/prewarm", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "use POST"})
+			return
+		}
+		if warmer == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "stream warmer disabled"})
+			return
+		}
+		src := strings.TrimSpace(r.URL.Query().Get("src"))
+		if !streamwarm.IsValidStreamName(src) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid src"})
+			return
+		}
+		ttl := streamwarm.DefaultPrewarmTTL
+		if rawTTL := strings.TrimSpace(r.URL.Query().Get("ttl_sec")); rawTTL != "" {
+			if secs, err := strconv.Atoi(rawTTL); err == nil && secs > 0 && secs <= 600 {
+				ttl = time.Duration(secs) * time.Second
+			}
+		}
+		mapped := streamwarm.MapWebRTCStream(src)
+		if err := warmer.Prewarm(mapped, ttl); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stream": mapped, "ttl_sec": int(ttl.Seconds())})
 	})
 
 	mux.HandleFunc("/apk/latest.apk", func(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,216 @@
+package streamwarm
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestValidationAndMappingHelpers(t *testing.T) {
+	valid := []string{"front_door", "porch_left", "nest_garage_raw", "a", "cam_01"}
+	for _, s := range valid {
+		if !IsValidStreamName(s) {
+			t.Errorf("expected IsValidStreamName(%q)=true", s)
+		}
+	}
+
+	invalid := []string{"", "exec:ffmpeg", "../config", "rtsp://127.0.0.1/x", "front_door?video", "FrontDoor", "a.b"}
+	for _, s := range invalid {
+		if IsValidStreamName(s) {
+			t.Errorf("expected IsValidStreamName(%q)=false", s)
+		}
+	}
+
+	if got := MapWebRTCStream("nest_garage"); got != "nest_garage_raw" {
+		t.Fatalf("MapWebRTCStream(nest_garage) = %q, want nest_garage_raw", got)
+	}
+	if got := MapWebRTCStream("nest_garage_raw"); got != "nest_garage_raw" {
+		t.Fatalf("MapWebRTCStream(nest_garage_raw) = %q, want nest_garage_raw", got)
+	}
+	if got := MapWebRTCStream("front_door"); got != "front_door" {
+		t.Fatalf("MapWebRTCStream(front_door) = %q, want front_door", got)
+	}
+
+	if got := NestStreamForStateChange("binary_sensor.garage_person_occupancy", "on", "off"); got != "nest_garage_raw" {
+		t.Fatalf("unexpected garage binary mapping: %q", got)
+	}
+	if got := NestStreamForStateChange("binary_sensor.garage_person_occupancy", "off", "on"); got != "" {
+		t.Fatalf("expected off transition to ignore, got %q", got)
+	}
+	if got := NestStreamForStateChange("event.front_door_front_door_camera_chime", "2026-12-28T14:00:00", "2026-12-28T13:00:00"); got != "nest_front_door_raw" {
+		t.Fatalf("unexpected front door event mapping: %q", got)
+	}
+	if got := NestStreamForStateChange("binary_sensor.grill_corner_left_person_occupancy", "on", "off"); got != "" {
+		t.Fatalf("expected Reolink entity not to map to Nest, got %q", got)
+	}
+}
+
+func TestRTSPWarmerHandshakeAndFrameAndWebRTCProxy(t *testing.T) {
+	// 1. Mock RTSP TCP server validating SETUP URI has NO '?video' suffix.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var (
+		setupURIs []string
+		mu        sync.Mutex
+	)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				r := bufio.NewReader(conn)
+				for {
+					reqLine, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					reqLine = strings.TrimRight(reqLine, "\r\n")
+					if reqLine == "" {
+						continue
+					}
+					cseq := "1"
+					for {
+						hLine, err := r.ReadString('\n')
+						if err != nil {
+							return
+						}
+						hLine = strings.TrimRight(hLine, "\r\n")
+						if hLine == "" {
+							break
+						}
+						if strings.HasPrefix(strings.ToLower(hLine), "cseq:") {
+							cseq = strings.TrimSpace(strings.SplitN(hLine, ":", 2)[1])
+						}
+					}
+					parts := strings.SplitN(reqLine, " ", 3)
+					method := parts[0]
+					uri := parts[1]
+					switch method {
+					case "DESCRIBE":
+						sdp := "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Test\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=control:trackID=0\r\n"
+						fmt.Fprintf(conn, "RTSP/1.0 200 OK\r\nCSeq: %s\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", cseq, len(sdp), sdp)
+					case "SETUP":
+						mu.Lock()
+						setupURIs = append(setupURIs, uri)
+						mu.Unlock()
+						fmt.Fprintf(conn, "RTSP/1.0 200 OK\r\nCSeq: %s\r\nSession: ABC123;timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n", cseq)
+					case "PLAY":
+						fmt.Fprintf(conn, "RTSP/1.0 200 OK\r\nCSeq: %s\r\nSession: ABC123\r\n\r\n", cseq)
+						// Emit one interleaved RTP packet on channel 0 to mark stream warm.
+						payload := []byte{0x80, 0x60, 0x00, 0x01, 0, 0, 0, 1, 0, 0, 0, 1, 0x65}
+						var hdr [4]byte
+						hdr[0] = '$'
+						hdr[1] = 0
+						binary.BigEndian.PutUint16(hdr[2:4], uint16(len(payload)))
+						_, _ = conn.Write(append(hdr[:], payload...))
+					case "OPTIONS":
+						fmt.Fprintf(conn, "RTSP/1.0 200 OK\r\nCSeq: %s\r\nSession: ABC123\r\n\r\n", cseq)
+					case "TEARDOWN":
+						fmt.Fprintf(conn, "RTSP/1.0 200 OK\r\nCSeq: %s\r\n\r\n", cseq)
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+
+	// 2. Mock go2rtc HTTP server for /api/frame.jpeg and /api/webrtc.
+	fakeJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0xFF, 0xD9}
+	var webrtcSrcs []string
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/frame.jpeg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(fakeJPEG)
+		case "/api/webrtc":
+			src := r.URL.Query().Get("src")
+			mu.Lock()
+			webrtcSrcs = append(webrtcSrcs, src)
+			mu.Unlock()
+			if src == "nest_kitchen_raw" {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, "400 Bad Request")
+				return
+			}
+			w.Header().Set("Content-Type", "application/sdp")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer apiSrv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	w := New(ctx, Config{
+		RTSPAddr:          ln.Addr().String(),
+		Go2RTCAPIBase:     apiSrv.URL,
+		PersistentStreams: []string{"front_door"},
+		AnyTVAwake:        func() bool { return true },
+		FrameInterval:     100 * time.Millisecond,
+		Logger:            slog.Default(),
+	})
+
+	// Wait up to 2s for warmer + initial frame cache to turn warm.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st := w.SnapshotStats()
+		if st.WarmCount == 1 && st.CachedFrames >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	st := w.SnapshotStats()
+	if st.WarmCount != 1 || st.WarmStreams[0] != "front_door" {
+		t.Fatalf("expected front_door warm, got %+v", st)
+	}
+	mu.Lock()
+	if len(setupURIs) == 0 || strings.Contains(setupURIs[0], "?video") {
+		mu.Unlock()
+		t.Fatalf("SETUP URI must omit ?video query, got %+v", setupURIs)
+	}
+	mu.Unlock()
+
+	// Cached JPEG should be served with hit=true
+	jpg, hit, err := w.GetFrame(ctx, "front_door")
+	if err != nil || !hit || !IsValidJPEG(jpg) {
+		t.Fatalf("expected valid cached JPEG HIT, got len=%d hit=%v err=%v", len(jpg), hit, err)
+	}
+
+	// WebRTC proxy maps nest_garage -> nest_garage_raw and passes 201 through
+	code, ct, body, err := w.ProxyWebRTC(ctx, "nest_garage", "application/sdp", []byte("v=0\r\n"))
+	if err != nil || code != http.StatusCreated || ct != "application/sdp" || !strings.Contains(string(body), "v=0") {
+		t.Fatalf("unexpected WebRTC proxy result: code=%d ct=%q err=%v", code, ct, err)
+	}
+
+	// Upstream 400 passthrough for nest_kitchen -> nest_kitchen_raw
+	codeBad, _, _, err := w.ProxyWebRTC(ctx, "nest_kitchen", "application/sdp", []byte("v=0\r\n"))
+	if err != nil || codeBad != http.StatusBadRequest {
+		t.Fatalf("expected 400 passthrough, got %d err=%v", codeBad, err)
+	}
+
+	// Injection attempt must fail validation
+	if _, _, _, err := w.ProxyWebRTC(ctx, "exec:id", "application/sdp", []byte("v=0\r\n")); err == nil {
+		t.Fatal("expected invalid stream injection to be rejected")
+	}
+}
