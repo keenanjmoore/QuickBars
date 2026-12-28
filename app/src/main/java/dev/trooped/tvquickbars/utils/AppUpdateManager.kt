@@ -53,7 +53,8 @@ object AppUpdateManager {
         40 to "1.8.4",
         41 to "1.8.5",
         42 to "1.8.6",
-        43 to "1.8.7"
+        43 to "1.8.7",
+        44 to "1.8.8"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -151,6 +152,17 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            44 -> listOf(
+                ChangeItem(
+                    title = "Baseline Profiles, Pure Compose Settings & Instant Launch",
+                    description = "Adds AOT ART Baseline Profiles for faster startup and lower JIT RAM, migrates Settings and Plus screens to pure Jetpack Compose for smoother TV DPAD navigation, adds kjmquickbars:// deep links for instant Home Assistant launching, and trims configured startup time to ~0.6s."
+                ),
+                ChangeItem(
+                    title = "2 GB TV Memory Optimization & Internal Storage Lock",
+                    description = "Enforces internalOnly install location to keep credentials safe from adopted USB storage relocation, tunes Coil image memory caps (8 MB on 2 GB TVs) and OkHttp connection pools, and adds English locale resource filtering."
+                )
+            )
+
             43 -> listOf(
                 ChangeItem(
                     title = "kjm Quickbars v1.8.7 Rebrand & Remote OTA",

@@ -12,11 +12,15 @@ android {
         applicationId = "dev.trooped.tvquickbars"
         minSdk = 28
         targetSdk = 35
-        versionCode = 43
-        versionName = "1.8.7"
+        versionCode = 44
+        versionName = "1.8.8"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
+    }
+
+    androidResources {
+        localeFilters += listOf("en")
     }
 
     signingConfigs {
@@ -82,7 +86,6 @@ android {
 }
 
 dependencies {
-    implementation(libs.androidx.navigation.runtime.android)
     val composeBom = platform("androidx.compose:compose-bom:2025.09.01")
     implementation(composeBom)
     testImplementation(composeBom)
@@ -120,7 +123,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.11.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
-    implementation("androidx.core:core-splashscreen:1.0.1")
+    implementation(libs.androidx.profileinstaller)
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.caverock:androidsvg:1.4")
     //implementation("io.coil-kt:coil-svg:2.7.0")

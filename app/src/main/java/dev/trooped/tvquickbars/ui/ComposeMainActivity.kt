@@ -95,6 +95,7 @@ import kotlinx.coroutines.launch
 class ComposeMainActivity : BaseActivity() {
     private val fragmentContainerId = R.id.fragment_container_view
     private var isDrawerOpen = mutableStateOf(false)
+    private var requestedSection = mutableStateOf<String?>(null)
 
     // Add new state for what's new dialog
     private var showWhatsNewDialog = mutableStateOf(false)
@@ -155,6 +156,9 @@ class ComposeMainActivity : BaseActivity() {
 
         val composeView = findViewById<androidx.compose.ui.platform.ComposeView>(R.id.compose_view)
 
+        val initialAction = intent?.getStringExtra("deep_link_action")?.lowercase()
+        requestedSection.value = initialAction
+
         composeView.setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 // Show what's new dialog if needed
@@ -178,6 +182,7 @@ class ComposeMainActivity : BaseActivity() {
 
                 TVFriendlyNavigation(
                     isDrawerOpen = isDrawerOpen.value,
+                    requestedSection = requestedSection.value,
                     onDrawerStateChange = { isOpen ->
                         isDrawerOpen.value = isOpen
                     },
@@ -191,9 +196,36 @@ class ComposeMainActivity : BaseActivity() {
         }
 
         if (savedInstanceState == null) {
+            val startFragment: Fragment = when (initialAction) {
+                "settings", "update" -> SettingsFragment().apply {
+                    arguments = Bundle().apply {
+                        putBoolean(SettingsFragment.ARG_AUTO_CHECK_UPDATE, initialAction == "update")
+                    }
+                }
+                else -> QuickBarsListFragment()
+            }
             supportFragmentManager.beginTransaction()
-                .replace(fragmentContainerId, QuickBarsListFragment())
+                .replace(fragmentContainerId, startFragment)
                 .commitNow()  // Use commitNow() for immediate execution
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val action = intent.getStringExtra("deep_link_action")?.lowercase() ?: return
+        requestedSection.value = action
+        if (action == "settings" || action == "update") {
+            supportFragmentManager.beginTransaction()
+                .replace(
+                    fragmentContainerId,
+                    SettingsFragment().apply {
+                        arguments = Bundle().apply {
+                            putBoolean(SettingsFragment.ARG_AUTO_CHECK_UPDATE, action == "update")
+                        }
+                    }
+                )
+                .commitNowAllowingStateLoss()
         }
     }
 
@@ -320,6 +352,7 @@ sealed class NavItem(
 @Composable
 fun TVFriendlyNavigation(
     isDrawerOpen: Boolean,
+    requestedSection: String? = null,
     onDrawerStateChange: (Boolean) -> Unit,
     onNavigate: (Fragment) -> Unit
 ) {
@@ -328,7 +361,14 @@ fun TVFriendlyNavigation(
     val backExitWindowMs = 2500L
 
     val items = listOf(NavItem.QuickBars, NavItem.Entities, NavItem.TriggerKeys, NavItem.Settings)
-    var selectedItem by remember { mutableStateOf(items[0]) }
+    var selectedItem by remember {
+        mutableStateOf(if (requestedSection == "settings" || requestedSection == "update") NavItem.Settings else items[0])
+    }
+    LaunchedEffect(requestedSection) {
+        if (requestedSection == "settings" || requestedSection == "update") {
+            selectedItem = NavItem.Settings
+        }
+    }
     val focusRequesters = remember(items.size) { List(items.size) { FocusRequester() } }
 
     // Track which item is currently focused - store it persistently

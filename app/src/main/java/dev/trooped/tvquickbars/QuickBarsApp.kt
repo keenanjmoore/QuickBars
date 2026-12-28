@@ -1,7 +1,12 @@
 package dev.trooped.tvquickbars
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import dev.trooped.tvquickbars.data.AppIdProvider
 import dev.trooped.tvquickbars.persistence.AppPrefs
 import dev.trooped.tvquickbars.persistence.SavedEntitiesManager
@@ -14,10 +19,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Application class that provides global context access and asynchronously warms up
- * credential storage, HTTP pools, and entity cache off the main thread.
+ * Application class that provides global context access, asynchronously warms up
+ * credential storage, HTTP pools, and entity cache off the main thread, and configures
+ * a RAM-bounded Coil ImageLoader tuned for 2 GB Android TV devices.
  */
-class QuickBarsApp : Application() {
+class QuickBarsApp : Application(), ImageLoaderFactory {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
@@ -45,6 +51,31 @@ class QuickBarsApp : Application() {
             }
             DemoModeManager.checkAndEnableDemoMode(this@QuickBarsApp)
         }
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mi = ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
+        val isLowRamTv = (am?.isLowRamDevice == true) ||
+            (mi.totalMem in 1..(2300L * 1024L * 1024L))
+
+        val memBytes = if (isLowRamTv) 8 * 1024 * 1024 else 16 * 1024 * 1024
+        return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizeBytes(memBytes)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(16L * 1024L * 1024L)
+                    .build()
+            }
+            .allowRgb565(isLowRamTv)
+            .crossfade(false)
+            .okHttpClient { SharedHttpClients.mediaFetch }
+            .build()
     }
 
     companion object {

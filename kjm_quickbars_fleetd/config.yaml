@@ -1,0 +1,28 @@
+name: kjm Quickbars Fleet Sidecar
+version: "1.8.8"
+slug: kjm_quickbars_fleetd
+description: Zero-CGO Go sidecar daemon for kjm Quickbars ADB/TLS fleet orchestration, SHA-256 APK rollouts, and sleep/Plex-safe accessibility recovery.
+url: https://github.com/keenanjmoore/QuickBars
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: services
+boot: auto
+host_network: true
+homeassistant_api: true
+map:
+  - homeassistant_config:ro
+watchdog: "http://[HOST]:8788/healthz"
+options:
+  listen_addr: ":8788"
+  relay_port: 18190
+  advertise_host: "192.168.1.146"
+  github_repo: "keenanjmoore/QuickBars"
+  adb_key_path: "/homeassistant/.storage/androidtv_adbkey"
+schema:
+  listen_addr: str
+  relay_port: port
+  advertise_host: str
+  github_repo: str
+  adb_key_path: str
