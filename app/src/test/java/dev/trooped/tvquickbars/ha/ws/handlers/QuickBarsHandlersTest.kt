@@ -157,6 +157,7 @@ class QuickBarsHandlersTest {
         assertTrue(AppUpdateManager.compareSemVer("v1.9.0", "1.8.8") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.1", "1.9.0") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.2", "1.9.1") > 0)
+        assertTrue(AppUpdateManager.compareSemVer("v1.9.3", "1.9.2") > 0)
         assertEquals(0, AppUpdateManager.compareSemVer("v1.8.0", "1.8.0"))
         assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
         assertEquals("1.8.7", AppUpdateManager.getVersionName(43))
@@ -164,6 +165,7 @@ class QuickBarsHandlersTest {
         assertEquals("1.9.0", AppUpdateManager.getVersionName(45))
         assertEquals("1.9.1", AppUpdateManager.getVersionName(46))
         assertEquals("1.9.2", AppUpdateManager.getVersionName(47))
+        assertEquals("1.9.3", AppUpdateManager.getVersionName(48))
     }
 
     @Test
@@ -221,6 +223,18 @@ class QuickBarsHandlersTest {
         )
         assertEquals("http://192.168.1.146:8788/api/v1/webrtc?src=nest_garage", parsed.webrtcUrl)
         assertEquals(false, parsed.preferWebRtc)
+    }
+
+    @Test
+    fun nest_stream_helpers_identify_go2rtc_nest_paths_and_fast_frame_urls() {
+        assertTrue(CameraPipController.isGo2RtcNestStream("rtsp://192.168.1.146:8554/nest_garage"))
+        assertTrue(CameraPipController.isGo2RtcNestStream("rtsp://192.168.1.146:8554/nest_front_door"))
+        assertFalse(CameraPipController.isGo2RtcNestStream("rtsp://192.168.1.146:8554/front_door"))
+        assertFalse(CameraPipController.isGo2RtcNestStream(null))
+
+        assertTrue(dev.trooped.tvquickbars.camera.isNestFastSnapshotUrl("http://192.168.1.146:8788/api/v1/frame/nest_garage"))
+        assertFalse(dev.trooped.tvquickbars.camera.isNestFastSnapshotUrl("http://192.168.1.146:8788/api/v1/frame/front_door"))
+        assertFalse(dev.trooped.tvquickbars.camera.isNestFastSnapshotUrl(null))
     }
 
     @Test

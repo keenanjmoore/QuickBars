@@ -959,11 +959,13 @@ class CameraPipController(
         authToken: String?
     ) {
         if (fastSnapshotUrl.isNullOrBlank() && snapshotUrl.isNullOrBlank()) return
+        val isNestFastSnap = isNestFastSnapshotUrl(fastSnapshotUrl)
         ioScope.launch {
             if (!fastSnapshotUrl.isNullOrBlank()) {
                 if (hasFreshPrefetchedSnapshot(fastSnapshotUrl)) return@launch
+                val client = if (isNestFastSnap) nestFastFrameHttpClient else fastFrameHttpClient
                 val okFast = runCatching {
-                    fastFrameHttpClient.newCall(Request.Builder().url(fastSnapshotUrl).build()).execute().use { resp ->
+                    client.newCall(Request.Builder().url(fastSnapshotUrl).build()).execute().use { resp ->
                         val bytes = if (resp.isSuccessful) resp.body?.bytes() else null
                         if (isValidJpegBytes(bytes)) {
                             putPrefetchedSnapshot(fastSnapshotUrl, bytes!!)
@@ -983,8 +985,13 @@ class CameraPipController(
                     SharedHttpClients.mediaFetch.newCall(reqBuilder.build()).execute().use { resp ->
                         if (resp.isSuccessful) {
                             val bytes = resp.body?.bytes()
-                            if (bytes != null && bytes.isNotEmpty()) {
-                                putPrefetchedSnapshot(snapshotUrl, bytes)
+                            val usable = if (isNestFastSnap) {
+                                isValidJpegBytes(bytes)
+                            } else {
+                                bytes != null && bytes.isNotEmpty()
+                            }
+                            if (usable) {
+                                putPrefetchedSnapshot(snapshotUrl, bytes!!)
                             }
                         }
                     }
@@ -1083,7 +1090,7 @@ class CameraPipController(
         val snapshotEntityId = req.snapshotEntity?.takeIf { it.startsWith("camera.", ignoreCase = true) }
             ?: req.cameraEntity?.takeIf { it.startsWith("camera.", ignoreCase = true) }
         val (snapshot, snapshotToken) = buildHaSnapshotUrlAndToken(snapshotEntityId)
-        val fallbackMjpeg = buildHaMjpegUrl(snapshotEntityId)
+        val fallbackMjpeg = if (isGo2RtcNestStream(sanitized)) null else buildHaMjpegUrl(snapshotEntityId)
         val preferWebRtc = req.preferWebRtc ?: true
         val (derivedWebRtc, derivedFastSnap) = deriveFleetdEndpoints(sanitized, preferWebRtc = preferWebRtc)
         val resolvedWebRtcUrl = req.webrtcUrl?.takeIf { it.isNotBlank() }
@@ -1298,10 +1305,11 @@ class CameraPipController(
             }
             for (fastUrl in urls) {
                 if (hasFreshPrefetchedSnapshot(fastUrl)) continue
+                val client = if (isNestFastSnapshotUrl(fastUrl)) nestFastFrameHttpClient else fastFrameHttpClient
                 prefetchScope.launch {
                     if (hasFreshPrefetchedSnapshot(fastUrl)) return@launch
                     runCatching {
-                        fastFrameHttpClient.newCall(Request.Builder().url(fastUrl).build()).execute().use { resp ->
+                        client.newCall(Request.Builder().url(fastUrl).build()).execute().use { resp ->
                             val bytes = if (resp.isSuccessful) resp.body?.bytes() else null
                             if (isValidJpegBytes(bytes)) {
                                 putPrefetchedSnapshot(fastUrl, bytes!!)
@@ -1311,6 +1319,9 @@ class CameraPipController(
                 }
             }
         }
+
+        internal fun isGo2RtcNestStream(rtspUrl: String?): Boolean =
+            !rtspUrl.isNullOrBlank() && rtspUrl.contains(":8554/nest_", ignoreCase = true)
 
         /**
          * Derives local `kjm_quickbars_fleetd` (`:8788`) WHEP WebRTC + `<2ms` RAM JPEG endpoints
@@ -1499,7 +1510,7 @@ class CameraPipController(
         val authToken = SecurePrefsManager.getHAToken(context)
         val snapshotEntityId = req.snapshotEntity?.takeIf { it.startsWith("camera.", ignoreCase = true) } ?: entity.id
         val (snapshotUrl, snapshotToken) = buildHaSnapshotUrlAndToken(snapshotEntityId)
-        val fallbackMjpeg = buildHaMjpegUrl(snapshotEntityId)
+        val fallbackMjpeg = if (isGo2RtcNestStream(rtsp)) null else buildHaMjpegUrl(snapshotEntityId)
         val (finalUrl, finalToken) = if (rtsp != null) {
             rtsp to snapshotToken
         } else {

@@ -72,6 +72,17 @@ internal val fastFrameHttpClient by lazy {
         .build()
 }
 
+internal val nestFastFrameHttpClient by lazy {
+    SharedHttpClients.mediaFetch.newBuilder()
+        .connectTimeout(1000, TimeUnit.MILLISECONDS)
+        .readTimeout(7000, TimeUnit.MILLISECONDS)
+        .callTimeout(8000, TimeUnit.MILLISECONDS)
+        .build()
+}
+
+internal fun isNestFastSnapshotUrl(url: String?): Boolean =
+    !url.isNullOrBlank() && url.contains("/frame/nest_", ignoreCase = true)
+
 internal fun isValidJpegBytes(bytes: ByteArray?): Boolean =
     bytes != null && bytes.size > 4 &&
         (bytes[0].toInt() and 0xFF) == 0xFF &&
@@ -86,10 +97,12 @@ internal suspend fun loadFastOrHaSnapshotBitmap(
     targetPxW: Int,
     targetPxH: Int
 ): Bitmap? = withContext(Dispatchers.IO) {
+    val isNestFastSnap = isNestFastSnapshotUrl(fastSnapshotUrl)
     val fastBytes = if (!fastSnapshotUrl.isNullOrBlank()) {
+        val client = if (isNestFastSnap) nestFastFrameHttpClient else fastFrameHttpClient
         CameraPipController.consumePrefetchedSnapshot(fastSnapshotUrl) ?: runCatching {
             val req = Request.Builder().url(fastSnapshotUrl).build()
-            fastFrameHttpClient.newCall(req).execute().use { resp ->
+            client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) resp.body?.bytes()?.takeIf { isValidJpegBytes(it) } else null
             }
         }.getOrNull()
@@ -103,7 +116,10 @@ internal suspend fun loadFastOrHaSnapshotBitmap(
                 reqBuilder.header("Authorization", "Bearer $authToken")
             }
             SharedHttpClients.mediaFetch.newCall(reqBuilder.build()).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.bytes() else null
+                if (resp.isSuccessful) {
+                    val raw = resp.body?.bytes()
+                    if (isNestFastSnap) raw?.takeIf { isValidJpegBytes(it) } else raw
+                } else null
             }
         }.getOrNull()
     } else null

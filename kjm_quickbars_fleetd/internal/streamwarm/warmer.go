@@ -20,14 +20,17 @@ import (
 )
 
 const (
-	DefaultRTSPAddr       = "127.0.0.1:8554"
-	DefaultGo2RTCAPIBase  = "http://127.0.0.1:1984"
-	DefaultPrewarmTTL     = 90 * time.Second
-	DefaultFailCooldown   = 10 * time.Minute
-	DefaultFrameMaxAge    = 15 * time.Second
-	DefaultFrameTick      = 1200 * time.Millisecond
-	DefaultRTSPReadDead   = 45 * time.Second
-	DefaultOPTIONSKeepalv = 25 * time.Second
+	DefaultRTSPAddr          = "127.0.0.1:8554"
+	DefaultGo2RTCAPIBase     = "http://127.0.0.1:1984"
+	DefaultPrewarmTTL        = 90 * time.Second
+	DefaultFailCooldown      = 10 * time.Minute
+	DefaultTransientCooldown = 45 * time.Second
+	DefaultNestWHEPTimeout   = 12 * time.Second
+	DefaultNestFrameTimeout  = 6500 * time.Millisecond
+	DefaultFrameMaxAge       = 15 * time.Second
+	DefaultFrameTick         = 1200 * time.Millisecond
+	DefaultRTSPReadDead      = 45 * time.Second
+	DefaultOPTIONSKeepalv    = 25 * time.Second
 )
 
 // DefaultPersistentStreams are kept permanently warm on 127.0.0.1:8554 so Reolink sub-streams
@@ -133,8 +136,8 @@ func New(ctx context.Context, cfg Config) *Warmer {
 		frameInterval:     cfg.FrameInterval,
 		frameMaxAge:       cfg.FrameMaxAge,
 		logger:            cfg.Logger,
-		frameClient:       &http.Client{Timeout: 2500 * time.Millisecond},
-		webrtcClient:      &http.Client{Timeout: 10 * time.Second},
+		frameClient:       &http.Client{Timeout: 7500 * time.Millisecond},
+		webrtcClient:      &http.Client{Timeout: 15 * time.Second},
 		rootCtx:           ctx,
 		workers:           make(map[string]*streamWorker),
 		frames:            make(map[string]frameEntry),
@@ -144,9 +147,7 @@ func New(ctx context.Context, cfg Config) *Warmer {
 	for _, s := range w.persistentStreams {
 		w.startWorker(s, true, time.Time{})
 	}
-	if len(w.persistentStreams) > 0 {
-		go w.runFrameRefresher()
-	}
+	go w.runFrameRefresher()
 	return w
 }
 
@@ -363,7 +364,7 @@ func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, of
 	targetURL := fmt.Sprintf("%s/api/webrtc?src=%s", w.apiBase, url.QueryEscape(mapped))
 	upstreamTimeout := 8 * time.Second
 	if strings.HasPrefix(mapped, "nest_") {
-		upstreamTimeout = 5 * time.Second
+		upstreamTimeout = DefaultNestWHEPTimeout
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, upstreamTimeout)
 	defer cancel()
@@ -376,8 +377,12 @@ func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, of
 
 	resp, err := w.webrtcClient.Do(req)
 	if err != nil {
-		if strings.HasPrefix(mapped, "nest_") {
-			w.recordPrewarmFailure(mapped)
+		if strings.HasPrefix(mapped, "nest_") && !errors.Is(err, context.Canceled) {
+			if errors.Is(err, context.DeadlineExceeded) {
+				w.recordCooldown(mapped, DefaultTransientCooldown)
+			} else {
+				w.recordPrewarmFailure(mapped)
+			}
 		}
 		return http.StatusBadGateway, "text/plain", nil, err
 	}
@@ -402,8 +407,15 @@ func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, of
 }
 
 func (w *Warmer) recordPrewarmFailure(stream string) {
+	w.recordCooldown(stream, DefaultFailCooldown)
+}
+
+func (w *Warmer) recordCooldown(stream string, d time.Duration) {
+	if d <= 0 {
+		return
+	}
 	w.mu.Lock()
-	w.cooldownUntil[stream] = time.Now().Add(DefaultFailCooldown)
+	w.cooldownUntil[stream] = time.Now().Add(d)
 	existing := w.workers[stream]
 	w.mu.Unlock()
 	if existing != nil && !existing.persistent {
@@ -422,7 +434,11 @@ func (w *Warmer) warmSingleFrame(ctx context.Context, stream string) {
 }
 
 func (w *Warmer) fetchJPEG(ctx context.Context, stream string) ([]byte, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	timeout := 2500 * time.Millisecond
+	if strings.HasPrefix(stream, "nest_") {
+		timeout = DefaultNestFrameTimeout
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	targetURL := fmt.Sprintf("%s/api/frame.jpeg?src=%s", w.apiBase, url.QueryEscape(stream))
@@ -447,6 +463,31 @@ func (w *Warmer) fetchJPEG(ctx context.Context, stream string) ([]byte, error) {
 		return nil, errors.New("invalid jpeg SOI/EOI markers")
 	}
 	return body, nil
+}
+
+func (w *Warmer) refreshTargetStreams() []string {
+	seen := make(map[string]struct{}, len(w.persistentStreams)+4)
+	out := make([]string, 0, len(w.persistentStreams)+4)
+	for _, s := range w.persistentStreams {
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+
+	var dyn []string
+	w.mu.RLock()
+	for name, wk := range w.workers {
+		if wk.warm && !wk.persistent {
+			if _, ok := seen[name]; !ok {
+				seen[name] = struct{}{}
+				dyn = append(dyn, name)
+			}
+		}
+	}
+	w.mu.RUnlock()
+	sort.Strings(dyn)
+	return append(out, dyn...)
 }
 
 func (w *Warmer) runFrameRefresher() {
@@ -478,7 +519,11 @@ func (w *Warmer) runFrameRefresher() {
 			if w.anyTVAwake != nil && !w.anyTVAwake() {
 				continue
 			}
-			stream := w.persistentStreams[idx%len(w.persistentStreams)]
+			targets := w.refreshTargetStreams()
+			if len(targets) == 0 {
+				continue
+			}
+			stream := targets[idx%len(targets)]
 			idx++
 			jpg, err := w.fetchJPEG(w.rootCtx, stream)
 			if err == nil {
@@ -607,11 +652,17 @@ func (w *Warmer) runWorkerLoop(ctx context.Context, wk *streamWorker) {
 		if err != nil {
 			if !wk.persistent {
 				if !gotRTP {
+					cooldown := DefaultFailCooldown
+					cooldownLabel := "10m"
+					if strings.Contains(err.Error(), "i/o timeout") || errors.Is(err, context.DeadlineExceeded) {
+						cooldown = DefaultTransientCooldown
+						cooldownLabel = "45s"
+					}
 					w.mu.Lock()
-					w.cooldownUntil[wk.stream] = time.Now().Add(DefaultFailCooldown)
+					w.cooldownUntil[wk.stream] = time.Now().Add(cooldown)
 					w.mu.Unlock()
-					w.logger.Info("dynamic prewarm cooling down 10m after failed attempt",
-						"stream", wk.stream, "err", err)
+					w.logger.Info("dynamic prewarm cooling down after failed attempt",
+						"stream", wk.stream, "cooldown", cooldownLabel, "err", err)
 				}
 				return
 			}
@@ -688,8 +739,10 @@ func (w *Warmer) runOneRTSPSession(ctx context.Context, wk *streamWorker) (bool,
 	describeURI := streamBase + "?video"
 
 	describeTimeout := 8 * time.Second
+	setupTimeout := 8 * time.Second
 	if !wk.persistent {
-		describeTimeout = 6 * time.Second
+		describeTimeout = DefaultNestWHEPTimeout
+		setupTimeout = 10 * time.Second
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(describeTimeout))
 	if err := sendReq("DESCRIBE", describeURI, 1, map[string]string{"Accept": "application/sdp"}); err != nil {
@@ -706,7 +759,7 @@ func (w *Warmer) runOneRTSPSession(ctx context.Context, wk *streamWorker) (bool,
 	ctrl := extractSDPControl(sdpBody)
 	setupURI := resolveControlURI(streamBase, ctrl)
 
-	_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(setupTimeout))
 	if err := sendReq("SETUP", setupURI, 2, map[string]string{
 		"Transport": "RTP/AVP/TCP;unicast;interleaved=0-1",
 	}); err != nil {
@@ -725,7 +778,7 @@ func (w *Warmer) runOneRTSPSession(ctx context.Context, wk *streamWorker) (bool,
 	if sessionID != "" {
 		playHeaders["Session"] = sessionID
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(setupTimeout))
 	if err := sendReq("PLAY", streamBase, 3, playHeaders); err != nil {
 		return false, err
 	}

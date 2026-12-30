@@ -102,8 +102,8 @@ internal object WebRtcEngine {
     val whepHttpClient by lazy {
         SharedHttpClients.base.newBuilder()
             .connectTimeout(1500, TimeUnit.MILLISECONDS)
-            .readTimeout(8500, TimeUnit.MILLISECONDS)
-            .callTimeout(9500, TimeUnit.MILLISECONDS)
+            .readTimeout(13000, TimeUnit.MILLISECONDS)
+            .callTimeout(14500, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -494,7 +494,8 @@ internal fun CameraWebRtcView(
         val whepResp = postWhepOffer(webrtcUrl, localOfferSdp)
         if (whepResp.answerSdp.isNullOrBlank()) {
             val isClientOrGatewayErr = whepResp.statusCode in 400..499 || whepResp.statusCode == 502
-            val fastMjpeg = isNestStream && canFallbackToMjpeg && isClientOrGatewayErr
+            val hasRtspFallback = rtspFallbackUrl.startsWith("rtsp://", ignoreCase = true)
+            val fastMjpeg = isNestStream && !hasRtspFallback && canFallbackToMjpeg && isClientOrGatewayErr
             triggerFallback(
                 immediateMjpeg = fastMjpeg,
                 reason = whepResp.error ?: "WHEP HTTP ${whepResp.statusCode}"
@@ -516,7 +517,7 @@ internal fun CameraWebRtcView(
         }
 
         // Watchdog for first rendered frame
-        val watchdogMs = if (isNestStream) 9000L else 5500L
+        val watchdogMs = if (isNestStream) 12500L else 5500L
         delay(watchdogMs)
         if (!isFirstFrameRendered) {
             triggerFallback(immediateMjpeg = false, reason = "FIRST_FRAME_TIMEOUT_${watchdogMs}MS")

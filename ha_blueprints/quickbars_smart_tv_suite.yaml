@@ -1,7 +1,7 @@
 blueprint:
-  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.9.2)"
+  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.9.3)"
   description: >
-    All-in-one kjm Quickbars v1.9.2 Smart TV automation blueprint unifying motion & doorbell camera WebRTC/RTSP/HA-proxy
+    All-in-one kjm Quickbars v1.9.3 Smart TV automation blueprint unifying motion & doorbell camera WebRTC/RTSP/HA-proxy
     PiP pop-ups, snapshot-first frame preloading, non-overlapping corner collision resolution, 2-Cam Split Dock
     & Auto Quad View, awake-only targeting (with Sabrina Google TV fleet support), detection-class accent borders,
     cross-sensor dedup, night/cinema ambient opacity dimming, Guest Privacy Mode, full HUD styling,
@@ -757,6 +757,12 @@ triggers:
     id: binary_motion
   - trigger: state
     entity_id: !input camera_event_entities
+    not_from:
+      - unavailable
+      - unknown
+    not_to:
+      - unavailable
+      - unknown
     id: event_motion
   - trigger: state
     entity_id: !input helper_sync_entities
@@ -932,7 +938,7 @@ actions:
               {% else %}
                 {{ (trigger.to_state is defined
                     and trigger.to_state.attributes.event_type is defined
-                    and trigger.to_state.attributes.event_type in ['camera_person', 'doorbell_chime'])
+                    and trigger.to_state.attributes.event_type in ['camera_person', 'doorbell_chime', 'ring'])
                    or ('chime' in trigger.entity_id) }}
               {% endif %}
         sequence:

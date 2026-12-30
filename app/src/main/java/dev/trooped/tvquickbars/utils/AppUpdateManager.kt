@@ -57,7 +57,8 @@ object AppUpdateManager {
         44 to "1.8.8",
         45 to "1.9.0",
         46 to "1.9.1",
-        47 to "1.9.2"
+        47 to "1.9.2",
+        48 to "1.9.3"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -155,6 +156,13 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            48 -> listOf(
+                ChangeItem(
+                    title = "Reliable Nest WebRTC & RTSP PiP Pop-ups",
+                    description = "Extends cold Nest SDM WHEP and snapshot timeouts (12s / 7s), preserves go2rtc RTSP fallback instead of hanging on Home Assistant's proxy stream, and filters static Nest grey placeholder snapshots."
+                )
+            )
+
             47 -> listOf(
                 ChangeItem(
                     title = "Native WebRTC WHEP Answer CRLF Fix",

@@ -231,3 +231,140 @@ func TestRTSPWarmerHandshakeAndFrameAndWebRTCProxy(t *testing.T) {
 		t.Fatal("expected invalid stream injection to be rejected")
 	}
 }
+
+func TestDynamicNestFrameRefreshAndTimeoutHandling(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				r := bufio.NewReader(conn)
+				for {
+					reqLine, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					reqLine = strings.TrimRight(reqLine, "\r\n")
+					if reqLine == "" {
+						continue
+					}
+					cseq := "1"
+					for {
+						hLine, err := r.ReadString('\n')
+						if err != nil {
+							return
+						}
+						hLine = strings.TrimRight(hLine, "\r\n")
+						if hLine == "" {
+							break
+						}
+						if strings.HasPrefix(strings.ToLower(hLine), "cseq:") {
+							cseq = strings.TrimSpace(strings.SplitN(hLine, ":", 2)[1])
+						}
+					}
+					method := strings.SplitN(reqLine, " ", 3)[0]
+					switch method {
+					case "DESCRIBE":
+						sdp := "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Nest\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=control:trackID=0\r\n"
+						fmt.Fprintf(conn, "RTSP/1.0 200 OK\r\nCSeq: %s\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", cseq, len(sdp), sdp)
+					case "SETUP":
+						fmt.Fprintf(conn, "RTSP/1.0 200 OK\r\nCSeq: %s\r\nSession: NEST1;timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n", cseq)
+					case "PLAY":
+						fmt.Fprintf(conn, "RTSP/1.0 200 OK\r\nCSeq: %s\r\nSession: NEST1\r\n\r\n", cseq)
+						payload := []byte{0x80, 0x60, 0x00, 0x01, 0, 0, 0, 1, 0, 0, 0, 1, 0x65}
+						var hdr [4]byte
+						hdr[0] = '$'
+						hdr[1] = 0
+						binary.BigEndian.PutUint16(hdr[2:4], uint16(len(payload)))
+						_, _ = conn.Write(append(hdr[:], payload...))
+					case "OPTIONS":
+						fmt.Fprintf(conn, "RTSP/1.0 200 OK\r\nCSeq: %s\r\nSession: NEST1\r\n\r\n", cseq)
+					case "TEARDOWN":
+						fmt.Fprintf(conn, "RTSP/1.0 200 OK\r\nCSeq: %s\r\n\r\n", cseq)
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+
+	fakeJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0xFF, 0xD9}
+	var (
+		mu         sync.Mutex
+		frameCalls int
+		delayOnce  = true
+	)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/frame.jpeg":
+			mu.Lock()
+			frameCalls++
+			shouldDelay := delayOnce
+			delayOnce = false
+			mu.Unlock()
+			if shouldDelay {
+				// Exceeds old 2500ms timeout to verify DefaultNestFrameTimeout (6500ms).
+				time.Sleep(2800 * time.Millisecond)
+			}
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(fakeJPEG)
+		case "/api/webrtc":
+			time.Sleep(2800 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/sdp")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer apiSrv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	w := New(ctx, Config{
+		RTSPAddr:          ln.Addr().String(),
+		Go2RTCAPIBase:     apiSrv.URL,
+		PersistentStreams: []string{},
+		AnyTVAwake:        func() bool { return true },
+		FrameInterval:     60 * time.Millisecond,
+		Logger:            slog.Default(),
+	})
+
+	// Cold GetFrame taking 2.8s must succeed for nest_garage -> nest_garage_raw.
+	jpg, hit, err := w.GetFrame(ctx, "nest_garage")
+	if err != nil || hit || !IsValidJPEG(jpg) {
+		t.Fatalf("expected slow cold Nest frame MISS to succeed, got hit=%v err=%v", hit, err)
+	}
+
+	// ProxyWebRTC taking 2.8s must succeed and prewarm nest_garage_raw, and refresher must keep polling it.
+	code, _, _, err := w.ProxyWebRTC(ctx, "nest_garage", "application/sdp", []byte("v=0\r\n"))
+	if err != nil || code != http.StatusCreated {
+		t.Fatalf("expected slow Nest WHEP handshake to succeed, got code=%d err=%v", code, err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		calls := frameCalls
+		mu.Unlock()
+		st := w.SnapshotStats()
+		if st.WarmCount == 1 && calls >= 2 {
+			return
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	mu.Lock()
+	calls := frameCalls
+	mu.Unlock()
+	t.Fatalf("expected warm dynamic nest_garage_raw frame refresher calls >= 2, got calls=%d stats=%+v", calls, w.SnapshotStats())
+}
