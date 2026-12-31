@@ -436,8 +436,8 @@ func (w *Warmer) GetFrameWithStatus(ctx context.Context, stream string) (data []
 	now := time.Now()
 	var staleFallback []byte
 	w.mu.RLock()
-	for _, key := range []string{mapped, stream} {
-		if key == stream && mapped == stream {
+	for i, key := range []string{mapped, stream} {
+		if i == 1 && mapped == stream {
 			continue
 		}
 		if ent, ok := w.frames[key]; ok && IsValidJPEG(ent.data) {
