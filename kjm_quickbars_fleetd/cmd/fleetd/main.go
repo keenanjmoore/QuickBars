@@ -21,7 +21,7 @@ import (
 	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/streamwarm"
 )
 
-const daemonVersion = "2.0.0"
+const daemonVersion = "2.0.1"
 
 type options struct {
 	ListenAddr    string               `json:"listen_addr"`

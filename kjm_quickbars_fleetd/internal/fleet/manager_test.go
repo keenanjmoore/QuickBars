@@ -93,7 +93,9 @@ func TestBuildLocatorCmd(t *testing.T) {
 		t.Fatalf("unexpected sabrina stop cmd: %s", got)
 	}
 	ramCmd := BuildShieldRamOptimizeCmd()
-	if !strings.Contains(ramCmd, "always_finish_activities 0") || !strings.Contains(ramCmd, "max_cached_processes=1") {
+	if !strings.Contains(ramCmd, "always_finish_activities 0") ||
+		!strings.Contains(ramCmd, "device_config put activity_manager max_cached_processes 1") ||
+		!strings.Contains(ramCmd, "max_cached_processes=1") {
 		t.Fatalf("unexpected ram optimize cmd: %s", ramCmd)
 	}
 }

@@ -64,7 +64,8 @@ object AppUpdateManager {
         51 to "1.9.7",
         52 to "1.9.8",
         53 to "1.9.9",
-        54 to "2.0.0"
+        54 to "2.0.0",
+        55 to "2.0.1"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -162,6 +163,13 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            55 -> listOf(
+                ChangeItem(
+                    title = "WebRTC M144 R8 JNI Zero Fix & Shield Cached-Process Cap",
+                    description = "Preserves org.jni_zero.JniInit and @CalledByNative members under R8 release shrinking so WebRTC M144 native H.265/HEVC WHEP initializes cleanly on 32-bit and 64-bit NVIDIA Shields, and configures Android 11 device_config max_cached_processes=1."
+                )
+            )
+
             54 -> listOf(
                 ChangeItem(
                     title = "Native WebRTC H.265 (HEVC) WHEP & Shield RAM Trim",

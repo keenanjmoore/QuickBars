@@ -1244,7 +1244,7 @@ func BuildLocatorCmd(deviceType, mode, mac string) string {
 // BuildShieldRamOptimizeCmd configures NVIDIA SHIELD Android TV to keep at most 1 cached
 // background app (preserving active Plex/YouTube without holding stale background apps in RAM).
 func BuildShieldRamOptimizeCmd() string {
-	return `settings put global always_finish_activities 0; settings put global activity_manager_constants max_cached_processes=1; echo RAM_OPT_OK`
+	return `settings put global always_finish_activities 0; device_config put activity_manager max_cached_processes 1; settings put global activity_manager_constants max_cached_processes=1; echo RAM_OPT_OK`
 }
 
 // BuildLocatorStatusCmd reports Shield Locator install & accessibility state.

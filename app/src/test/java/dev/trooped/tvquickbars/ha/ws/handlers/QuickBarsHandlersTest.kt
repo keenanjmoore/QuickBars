@@ -163,6 +163,7 @@ class QuickBarsHandlersTest {
         assertTrue(AppUpdateManager.compareSemVer("v1.9.8", "1.9.7") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.9", "1.9.8") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v2.0.0", "1.9.9") > 0)
+        assertTrue(AppUpdateManager.compareSemVer("v2.0.1", "2.0.0") > 0)
         assertEquals(0, AppUpdateManager.compareSemVer("v1.8.0", "1.8.0"))
         assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
         assertEquals("1.8.7", AppUpdateManager.getVersionName(43))
@@ -177,6 +178,7 @@ class QuickBarsHandlersTest {
         assertEquals("1.9.8", AppUpdateManager.getVersionName(52))
         assertEquals("1.9.9", AppUpdateManager.getVersionName(53))
         assertEquals("2.0.0", AppUpdateManager.getVersionName(54))
+        assertEquals("2.0.1", AppUpdateManager.getVersionName(55))
     }
 
     @Test
