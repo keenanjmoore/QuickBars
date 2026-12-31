@@ -97,6 +97,7 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
     @Volatile private var appCtxRef: Context? = null
     private var fallbackCamera: CameraPipController? = null
     private var fallbackNotifications: NotificationController? = null
+    private var fallbackToast: Toast? = null
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
     private val reconnectSignal = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var lastDefaultNetwork: Network? = null
@@ -676,7 +677,13 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
             context = appCtx,
             windowManager = wm,
             runOnMain = { r -> if (Looper.myLooper() == Looper.getMainLooper()) r() else mainHandler.post(r) },
-            showToast = { msg -> Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show() },
+            showToast = { msg ->
+                val show = Runnable {
+                    fallbackToast?.cancel()
+                    fallbackToast = Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).also { it.show() }
+                }
+                if (Looper.myLooper() == Looper.getMainLooper()) show.run() else mainHandler.post(show)
+            },
             hostKey = "fallback"
         ).also { fallbackCamera = it }
     }

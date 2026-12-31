@@ -19,8 +19,8 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.annotation.MainThread
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -97,7 +97,7 @@ class CameraPipController(
     private val recentErrors = ArrayDeque<String>(6)
     @Volatile private var lastPublishedActiveSlots: List<String>? = null
     @Volatile private var lastPublishedActiveCodecs: Map<String, String>? = null
-    private var showToastOnToggle: Boolean = true
+    private var showToastOnToggle: Boolean = false
 
     private fun currentSlotForOwner(owner: ComposeViewLifecycleOwner): String? =
         activeOverlays.entries.firstOrNull { it.value.lifecycleOwner === owner }?.key
@@ -384,27 +384,21 @@ class CameraPipController(
     /** Main entry point used by the service. */
     fun handleRequest(req: CameraRequest): Unit = runOnMain {
         try {
-            val triggerKeyToggle: Boolean = try {
-                QuickBarsApp.showToastOnEntityTrigger
-            } catch (e: Exception) {
-                true
-            }
+            showToastOnToggle = req.showToggleToast == true
 
-            showToastOnToggle = when (req.showToggleToast) {
-                true -> true
-                false -> false
-                null -> triggerKeyToggle
-            }
-
-            // ── Explicit Close Actions (never blocked by DND or Sleep Guard) ────
+            // ── Explicit Close & Extend-Only Actions (never blocked by DND or Sleep Guard) ──
             val action = req.action?.lowercase()
             if (action == "close_all") {
                 hideAll()
                 return@runOnMain
             }
             if (action == "close") {
-                val target = req.slot ?: req.cameraEntity ?: req.cameraAlias
+                val target = req.slot ?: req.position ?: req.rtspUrl ?: req.cameraEntity ?: req.cameraAlias
                 hide(target)
+                return@runOnMain
+            }
+            if (action == "extend_only" || action == "extend") {
+                extendExistingOverlayOnly(req)
                 return@runOnMain
             }
 
@@ -812,7 +806,7 @@ class CameraPipController(
                                     else -> Alignment.TopStart
                                 }
                             }
-                            Box(Modifier.wrapContentSize(), contentAlignment = align) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = align) {
                                 Box(Modifier.padding(12.dp)) {
                                     CameraPipOverlay(
                                         spec = curSpec,
@@ -983,12 +977,80 @@ class CameraPipController(
         val matchKey = activeOverlays.entries.firstOrNull { (_, instance) ->
             instance.spec.entityId.equals(target, ignoreCase = true) ||
                 instance.spec.title.equals(target, ignoreCase = true) ||
-                instance.spec.groupSpecs.any { it.entityId.equals(target, ignoreCase = true) }
+                instance.spec.url.equals(target, ignoreCase = true) ||
+                (instance.spec.snapshotUrl?.contains("/$target", ignoreCase = true) == true) ||
+                instance.spec.groupSpecs.any {
+                    it.entityId.equals(target, ignoreCase = true) ||
+                        it.url.equals(target, ignoreCase = true) ||
+                        (it.snapshotUrl?.contains("/$target", ignoreCase = true) == true)
+                }
         }?.key
 
         if (matchKey != null) {
             teardownOverlay(matchKey)
         }
+    }
+
+    /**
+     * Resets the auto-hide countdown on an already-visible PiP overlay without ever opening
+     * a new overlay (so manually dismissed pop-ups stay closed during sustained motion/person activity).
+     */
+    @MainThread
+    private fun extendExistingOverlayOnly(req: CameraRequest) {
+        val safeRtsp = asValidRtspOrNull(req.rtspUrl)
+        val camEnt = req.cameraEntity?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+        val alias = req.cameraAlias?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+        val normSlot = mapCornerOverride(req.slot ?: req.position)
+            ?: req.slot?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+
+        fun matchesFeed(spec: CameraPipSpec): Boolean {
+            val rtspMatch = safeRtsp != null && (
+                spec.url.equals(safeRtsp, ignoreCase = true) ||
+                    spec.groupSpecs.any { it.url.equals(safeRtsp, ignoreCase = true) }
+                )
+            val camMatch = camEnt != null && (
+                spec.entityId.equals(camEnt, ignoreCase = true) ||
+                    (spec.snapshotUrl?.contains("/$camEnt", ignoreCase = true) == true) ||
+                    spec.groupSpecs.any {
+                        it.entityId.equals(camEnt, ignoreCase = true) ||
+                            (it.snapshotUrl?.contains("/$camEnt", ignoreCase = true) == true)
+                    }
+                )
+            val aliasMatch = alias != null && (
+                spec.entityId.equals(alias, ignoreCase = true) ||
+                    spec.title.equals(alias, ignoreCase = true)
+                )
+            return rtspMatch || camMatch || aliasMatch
+        }
+
+        val instance: ActivePipInstance? = if (safeRtsp != null || camEnt != null || alias != null) {
+            normSlot?.let { activeOverlays[it] }?.takeIf { matchesFeed(it.spec) || it.spec.isGroup }
+                ?: activeOverlays.values.firstOrNull { matchesFeed(it.spec) }
+        } else {
+            normSlot?.let { activeOverlays[it] }
+        }
+
+        if (instance == null) {
+            Log.d(TAG, "EXTEND_ONLY_SKIP slot=$normSlot entity=$camEnt rtsp=$safeRtsp")
+            return
+        }
+        if (instance.spec.isPinned) {
+            Log.d(TAG, "EXTEND_ONLY_SKIP_PINNED slot=${instance.slotKey} entity=${instance.spec.entityId}")
+            return
+        }
+
+        val newTimeout = (req.autoHideSec ?: instance.spec.autoHideTimeout).coerceAtLeast(1)
+        mainHandler.removeCallbacks(instance.hideRunnable)
+        instance.specState.value = instance.spec.copy(autoHideTimeout = newTimeout)
+        val waitFade = shouldDeferRevealFade(instance.spec)
+        if (instance.hasRevealedFirstFrame || !waitFade) {
+            instance.countdownResetMs.value = System.currentTimeMillis()
+            mainHandler.postDelayed(instance.hideRunnable, newTimeout * 1000L)
+            startFadeAnimatorIfNeeded(instance)
+        } else {
+            mainHandler.postDelayed(instance.hideRunnable, (newTimeout + 15L) * 1000L)
+        }
+        Log.i(TAG, "EXTEND_ONLY slot=${instance.slotKey} entity=${instance.spec.entityId} autoHide=${newTimeout}s revealed=${instance.hasRevealedFirstFrame}")
     }
 
     @MainThread

@@ -160,6 +160,7 @@ class QuickBarsHandlersTest {
         assertTrue(AppUpdateManager.compareSemVer("v1.9.3", "1.9.2") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.6", "1.9.5") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.7", "1.9.6") > 0)
+        assertTrue(AppUpdateManager.compareSemVer("v1.9.8", "1.9.7") > 0)
         assertEquals(0, AppUpdateManager.compareSemVer("v1.8.0", "1.8.0"))
         assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
         assertEquals("1.8.7", AppUpdateManager.getVersionName(43))
@@ -171,6 +172,39 @@ class QuickBarsHandlersTest {
         assertEquals("1.9.5", AppUpdateManager.getVersionName(49))
         assertEquals("1.9.6", AppUpdateManager.getVersionName(50))
         assertEquals("1.9.7", AppUpdateManager.getVersionName(51))
+        assertEquals("1.9.8", AppUpdateManager.getVersionName(52))
+    }
+
+    @Test
+    fun open_handler_extend_only_normalizes_action_and_suppresses_toasts() {
+        val handler = QuickBarsOpenHandler()
+
+        val slotOnly = handler.parseActionRequest(
+            JSONObject()
+                .put("action", "extend_only")
+                .put("slot", "top_right")
+                .put("auto_hide", 5)
+                .put("show_toast", true)
+        )!!
+        assertEquals("extend_only", slotOnly.action)
+        assertEquals("top_right", slotOnly.slot)
+        assertEquals(5, slotOnly.autoHideSec)
+        assertEquals(false, slotOnly.showToggleToast)
+
+        val extendAlias = handler.parseActionRequest(
+            JSONObject()
+                .put("action", "extend")
+                .put("rtsp_url", "rtsp://192.168.1.146:8554/porch_left")
+                .put("camera_entity", "camera.porch_fluent_lens_0")
+                .put("auto_hide", 12)
+        )!!
+        assertEquals("extend_only", extendAlias.action)
+        assertEquals("rtsp://192.168.1.146:8554/porch_left", extendAlias.rtspUrl)
+        assertEquals("camera.porch_fluent_lens_0", extendAlias.cameraEntity)
+        assertEquals(12, extendAlias.autoHideSec)
+        assertEquals(false, extendAlias.showToggleToast)
+
+        assertNull(handler.parseActionRequest(JSONObject().put("camera_entity", "camera.porch_fluent_lens_0")))
     }
 
     @Test

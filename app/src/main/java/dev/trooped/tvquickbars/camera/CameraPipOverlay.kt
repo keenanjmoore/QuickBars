@@ -11,13 +11,8 @@ import android.os.Parcelable
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -175,29 +170,13 @@ fun CameraPipOverlay(
         Modifier
     }
 
-    var entered by remember(spec.entityId) { mutableStateOf(false) }
-    LaunchedEffect(spec.entityId) {
-        entered = true
-    }
-
-    val slideFromTop = spec.cornerPosition.startsWith("TOP_")
-
-    AnimatedVisibility(
-        visible = entered,
-        enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { h ->
-            if (slideFromTop) -(h / 5) else (h / 5)
-        },
-        exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { h ->
-            if (slideFromTop) -(h / 6) else (h / 6)
-        }
+    Column(
+        modifier = Modifier
+            .width(spec.widthDp.dp)
+            .clip(shape)
+            .then(borderMod)
+            .background(Color.Black.copy(alpha = 0.88f))
     ) {
-        Column(
-            modifier = Modifier
-                .width(spec.widthDp.dp)
-                .clip(shape)
-                .then(borderMod)
-                .background(Color.Black.copy(alpha = 0.88f))
-        ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -255,7 +234,6 @@ fun CameraPipOverlay(
                     onActionClick = onActionClick
                 )
             }
-        }
     }
 }
 

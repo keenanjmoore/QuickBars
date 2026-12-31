@@ -1213,7 +1213,12 @@ class QuickBarService : AccessibilityService(), HomeAssistantListener {
      */
     private fun handleCameraPip(cameraEntityId: String): Boolean {
         return try {
-            handleCameraRequest(CameraRequest(cameraEntity = cameraEntityId))
+            handleCameraRequest(
+                CameraRequest(
+                    cameraEntity = cameraEntityId,
+                    showToggleToast = runCatching { dev.trooped.tvquickbars.QuickBarsApp.showToastOnEntityTrigger }.getOrDefault(true)
+                )
+            )
             true
         } catch (t: Throwable) {
             Log.e("camera_pip_service", "Error showing camera PIP: ${t.message}", t)
@@ -1221,13 +1226,16 @@ class QuickBarService : AccessibilityService(), HomeAssistantListener {
         }
     }
 
+    private var activeToast: Toast? = null
+
     /**
      * Show a toast message on the main thread.
      */
     @RequiresApi(Build.VERSION_CODES.P)
     private fun showToast(msg: String) {
         mainExecutor.execute {
-            Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+            activeToast?.cancel()
+            activeToast = Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).also { it.show() }
         }
     }
 

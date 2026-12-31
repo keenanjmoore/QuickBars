@@ -387,7 +387,12 @@ object EntityStateUtils {
         explicitContext: Context? = null
     ): Boolean {
         val svc = QuickBarService.serviceInstance ?: return false
-        svc.handleCameraRequest(CameraRequest(cameraEntity = entity.id))
+        svc.handleCameraRequest(
+            CameraRequest(
+                cameraEntity = entity.id,
+                showToggleToast = runCatching { dev.trooped.tvquickbars.QuickBarsApp.showToastOnEntityTrigger }.getOrDefault(true)
+            )
+        )
         return true
     }
 

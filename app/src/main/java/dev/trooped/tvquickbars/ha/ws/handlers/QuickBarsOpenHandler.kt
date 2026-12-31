@@ -39,14 +39,8 @@ class QuickBarsOpenHandler : dev.trooped.tvquickbars.ha.ws.WsHandler {
         }
 
         // Action specified in quickbars.open
-        val action = data.optString("action", "").lowercase()
-        if (action == "close_all") {
-            ctx.listener.onCameraRequest(CameraRequest(action = "close_all"))
-            return
-        }
-        if (action == "close") {
-            val req = parseCameraRequest(data).copy(action = "close")
-            ctx.listener.onCameraRequest(req)
+        parseActionRequest(data)?.let { actionReq ->
+            ctx.listener.onCameraRequest(actionReq)
             return
         }
 
@@ -101,6 +95,18 @@ class QuickBarsOpenHandler : dev.trooped.tvquickbars.ha.ws.WsHandler {
             alias.isNotBlank() -> ctx.listener.onQuickBarAliasTriggered(alias)
             cameraAliasLegacy.isNotBlank() -> ctx.listener.onCameraRequest(CameraRequest(cameraAlias = cameraAliasLegacy))
             else -> Log.w("HAClient", "QuickBar trigger without camera/alias: $data")
+        }
+    }
+
+    internal fun parseActionRequest(obj: JSONObject): CameraRequest? {
+        return when (obj.optString("action", "").lowercase()) {
+            "close_all" -> CameraRequest(action = "close_all")
+            "close" -> parseCameraRequest(obj).copy(action = "close")
+            "extend_only", "extend" -> parseCameraRequest(obj).copy(
+                action = "extend_only",
+                showToggleToast = false
+            )
+            else -> null
         }
     }
 

@@ -61,7 +61,8 @@ object AppUpdateManager {
         48 to "1.9.3",
         49 to "1.9.5",
         50 to "1.9.6",
-        51 to "1.9.7"
+        51 to "1.9.7",
+        52 to "1.9.8"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -159,6 +160,13 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            52 -> listOf(
+                ChangeItem(
+                    title = "Immediate PiP Overlay Visibility & Hold-Until-Clear",
+                    description = "Removes initial AnimatedVisibility concealment around hardware video surfaces, switches WindowManager root to fillMaxSize() for immediate composition, cancels queued Toasts cleanly with remote show_toast defaulting to false, and adds action=\"extend_only\" for Hold-Until-Clear post-stop countdowns that respect manual dismissal."
+                )
+            )
+
             51 -> listOf(
                 ChangeItem(
                     title = "Allow-Multiple Enforcement, Corner Swap & Telemetry Sync",

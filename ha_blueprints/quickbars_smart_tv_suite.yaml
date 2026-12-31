@@ -1,8 +1,9 @@
 blueprint:
-  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.9.7)"
+  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.9.8)"
   description: >
-    All-in-one kjm Quickbars v1.9.7 Smart TV automation blueprint unifying motion & doorbell camera WebRTC/RTSP/HA-proxy
-    PiP pop-ups, snapshot-first frame preloading, non-overlapping corner collision resolution, 2-Cam Split Dock
+    All-in-one kjm Quickbars v1.9.8 Smart TV automation blueprint unifying motion & doorbell camera WebRTC/RTSP/HA-proxy
+    PiP pop-ups, Hold-Until-Clear post-stop countdown extension, Person-only vs Person-or-Motion trigger mode,
+    snapshot-first frame preloading, non-overlapping corner collision resolution, 2-Cam Split Dock
     & Auto Quad View, awake-only targeting (with Sabrina Google TV fleet support), detection-class accent borders,
     cross-sensor dedup, night/cinema ambient opacity dimming, Guest Privacy Mode, full HUD styling,
     optional in-PiP Doorbell Quick-Action pills, Doorbell Plex auto-pause/resume, Android TV TTS alerts,
@@ -57,6 +58,20 @@ blueprint:
             entity:
               multiple: true
               domain: event
+        motion_binary_sensors:
+          name: General Motion Binary Sensors (Optional)
+          description: Binary motion sensors triggered only when Detection Mode Helper is set to 'Person or Motion'.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              domain: binary_sensor
+        detection_mode_helper:
+          name: Detection Trigger Mode Helper (Optional)
+          description: input_select switching between 'Person Only' and 'Person or Motion' on the dashboard.
+          default: ""
+          selector:
+            text: {}
         per_camera_cooldown_seconds:
           name: Sensor Bounce Cooldown (Seconds)
           description: Minimum off-to-on gap for binary sensors before re-triggering (0 disables).
@@ -466,6 +481,27 @@ blueprint:
               options:
                 - critical
                 - high
+        hold_until_clear_helper:
+          name: Hold Pop-Up Until Motion/Person Stops Helper (Optional)
+          description: input_boolean helper; when ON, extends active binary pop-ups until activity stops plus the Post-Stop Clear Timer.
+          default: ""
+          selector:
+            text: {}
+        hold_clear_seconds_helper:
+          name: Post-Stop Clear Timer Helper (Optional)
+          description: input_number helper (2-30s, default 5s) used as the countdown once person/motion clears.
+          default: ""
+          selector:
+            text: {}
+        hold_max_seconds:
+          name: Maximum Hold-Until-Clear Cap (Seconds)
+          description: Safety ceiling preventing a stuck sensor from holding a stream open indefinitely.
+          default: 120
+          selector:
+            number:
+              min: 15
+              max: 300
+              unit_of_measurement: s
 
     # ── 6. Actionable Snapshot Cards, In-PiP Doorbell Pills & Voice TTS ────────
     notifications_and_voice:
@@ -748,13 +784,17 @@ blueprint:
               domain: script
 
 mode: parallel
-max: 12
+max: 24
 
 triggers:
   - trigger: state
     entity_id: !input person_binary_sensors
     to: "on"
     id: binary_motion
+  - trigger: state
+    entity_id: !input motion_binary_sensors
+    to: "on"
+    id: general_motion
   - trigger: state
     entity_id: !input camera_event_entities
     not_from:
@@ -829,6 +869,26 @@ actions:
       indoor_cams: !input indoor_camera_entities
       cooldown_sec: !input per_camera_cooldown_seconds
       dedup_sec: !input cross_sensor_dedup_seconds
+      motion_sensors_list: !input motion_binary_sensors
+      det_mode_helper: !input detection_mode_helper
+      allow_general_motion: >
+        {{ ((det_mode_helper | string | trim | length > 0)
+            and is_state(det_mode_helper | string | trim, 'Person or Motion'))
+           or ((det_mode_helper | string | trim | length == 0)
+               and ((motion_sensors_list | length) > 0)) }}
+      hold_until_clear_ent: !input hold_until_clear_helper
+      hold_clear_secs_ent: !input hold_clear_seconds_helper
+      hold_max_cap: !input hold_max_seconds
+      hold_active: >
+        {{ (hold_until_clear_ent | string | trim | length > 0)
+           and is_state(hold_until_clear_ent | string | trim, 'on') }}
+      final_clear_sec: >
+        {% if (hold_clear_secs_ent | string | trim | length > 0) and is_number(states(hold_clear_secs_ent | string | trim)) %}
+          {{ ([([ (states(hold_clear_secs_ent | string | trim) | float(5)) | int(5), 30 ] | min), 2] | max) }}
+        {% else %}
+          5
+        {% endif %}
+      hold_cap_sec: "{{ [hold_max_cap | int(120), final_clear_sec | int(5)] | max }}"
       presence_ent: !input optional_home_presence_entity
       snooze_ent: !input snooze_helper
       snooze_mins: !input snooze_duration_minutes
@@ -922,6 +982,7 @@ actions:
           - condition: trigger
             id:
               - binary_motion
+              - general_motion
               - event_motion
           - condition: template
             value_template: "{{ is_state(master_helper, 'on') }}"
@@ -931,10 +992,11 @@ actions:
                  or (states(presence_ent | string | trim) in ['home', 'on']) }}
           - condition: template
             value_template: >
-              {% if trigger.id == 'binary_motion' %}
-                {{ cooldown_sec | int == 0
-                   or trigger.from_state is none
-                   or (as_timestamp(now()) - as_timestamp(trigger.from_state.last_changed, 0)) >= (cooldown_sec | int) }}
+              {% if trigger.id in ['binary_motion', 'general_motion'] %}
+                {{ (trigger.id != 'general_motion' or allow_general_motion)
+                   and (cooldown_sec | int == 0
+                        or trigger.from_state is none
+                        or (as_timestamp(now()) - as_timestamp(trigger.from_state.last_changed, 0)) >= (cooldown_sec | int)) }}
               {% else %}
                 {% set has_to = (trigger.to_state is defined) and (trigger.to_state is not none) %}
                 {% set ev_ts = as_timestamp(trigger.to_state.state, 0) if has_to else 0 %}
@@ -945,7 +1007,7 @@ actions:
                    and (ev_age >= -5) and (ev_age < 30)
                    and (
                      (trigger.to_state.attributes.event_type is defined
-                      and trigger.to_state.attributes.event_type in ['camera_person', 'camera_face', 'doorbell_chime', 'ring'])
+                      and trigger.to_state.attributes.event_type in (['camera_person', 'camera_face', 'doorbell_chime', 'ring'] + (['camera_motion'] if allow_general_motion else [])))
                      or ('person' in (trigger.to_state.attributes.all_event_types | default([], true)))
                      or ('doorbell' in (trigger.to_state.attributes.all_event_types | default([], true)))
                      or ('chime' in trigger.entity_id)
@@ -979,16 +1041,17 @@ actions:
                 {%- if (dedup_sec | int) > 0 -%}
                   {%- set ev_window = [dedup_sec | int, 15] | max -%}
                   {%- for entity, info in cam_map.items() if entity != trig_ent -%}
+                    {%- set allowed_ent = (entity not in motion_sensors_list) or allow_general_motion -%}
                     {%- set same_feed = (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
                                         or (selected_rtsp | length > 0 and info.get('rtsp', '') == selected_rtsp) -%}
-                    {%- if same_feed -%}
+                    {%- if allowed_ent and same_feed -%}
                       {%- set s = states[entity] -%}
                       {%- if s -%}
                         {%- if entity.startswith('event.') -%}
                           {%- set ev_ts = as_timestamp(s.state, 0) -%}
                           {%- set ev_t = s.attributes.get('event_type', '') -%}
                           {%- set all_t = s.attributes.get('all_event_types', []) or [] -%}
-                          {%- set relevant_ev = (ev_t in ['camera_person', 'camera_face', 'doorbell_chime', 'ring'])
+                          {%- set relevant_ev = (ev_t in (['camera_person', 'camera_face', 'doorbell_chime', 'ring'] + (['camera_motion'] if allow_general_motion else [])))
                                                 or ('person' in all_t) or ('doorbell' in all_t) -%}
                           {%- if relevant_ev and ev_ts > 0 and ((as_timestamp(now()) - ev_ts) >= -5) and ((as_timestamp(now()) - ev_ts) < ev_window) -%}
                             {%- set ns.dup = true -%}
@@ -1001,6 +1064,17 @@ actions:
                   {%- endfor -%}
                 {%- endif -%}
                 {{ ns.dup }}
+              same_cam_binary_entities: >
+                {%- set ns = namespace(ents=[trig_ent]) -%}
+                {%- for entity, info in cam_map.items() if (entity != trig_ent) and (not entity.startswith('event.')) -%}
+                  {%- set allowed_ent = (entity not in motion_sensors_list) or allow_general_motion -%}
+                  {%- set same_feed = (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
+                                      or (selected_rtsp | length > 0 and info.get('rtsp', '') == selected_rtsp) -%}
+                  {%- if allowed_ent and same_feed -%}
+                    {%- set ns.ents = ns.ents + [entity] -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {{ ns.ents }}
               multi_mode: "{{ states(multi_mode_helper) | default('Separate Corners', true) }}"
               allow_multi_flag: "{{ multi_mode != 'Single Corner Replace' }}"
               other_active_entries: >
@@ -1009,17 +1083,18 @@ actions:
                 {%- set ev_active_win = [motion_hide | int(20), 15] | max -%}
                 {%- for entity in (cam_map.keys() | sort) if entity != trig_ent -%}
                   {%- set info = cam_map.get(entity, {}) -%}
+                  {%- set allowed_ent = (entity not in motion_sensors_list) or allow_general_motion -%}
                   {%- set feed_key = info.get('rtsp', '') if (info.get('rtsp', '') | length > 0) else info.get('camera', '') -%}
                   {%- set same_feed = (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
                                       or (selected_rtsp | length > 0 and info.get('rtsp', '') == selected_rtsp) -%}
-                  {%- if (not same_feed) and ((feed_key | length == 0) or (feed_key not in ns.feeds)) -%}
+                  {%- if allowed_ent and (not same_feed) and ((feed_key | length == 0) or (feed_key not in ns.feeds)) -%}
                     {%- set s = states[entity] -%}
                     {%- if s -%}
                       {%- if entity.startswith('event.') -%}
                         {%- set ev_ts = as_timestamp(s.state, 0) -%}
                         {%- set ev_t = s.attributes.get('event_type', '') -%}
                         {%- set all_t = s.attributes.get('all_event_types', []) or [] -%}
-                        {%- set relevant_ev = (ev_t in ['camera_person', 'camera_face', 'doorbell_chime', 'ring'])
+                        {%- set relevant_ev = (ev_t in (['camera_person', 'camera_face', 'doorbell_chime', 'ring'] + (['camera_motion'] if allow_general_motion else [])))
                                               or ('person' in all_t) or ('doorbell' in all_t) or ('chime' in entity) -%}
                         {%- set age = (now_ts - ev_ts) if ev_ts > 0 else 999999 -%}
                         {%- if relevant_ev and (age >= -2) and (age < ev_active_win) and ((age >= 2.0) or (entity < trig_ent)) -%}
@@ -1128,6 +1203,12 @@ actions:
                   {{ motion_border }}
                 {% endif %}
               eff_auto_hide: "{{ chime_hide if is_chime else motion_hide }}"
+              open_auto_hide: >
+                {% if hold_active and (not is_chime) and (trigger.id in ['binary_motion', 'general_motion']) %}
+                  {{ [final_clear_sec | int + 7, 12] | max }}
+                {% else %}
+                  {{ eff_auto_hide | int }}
+                {% endif %}
               eff_mute: "{{ (not chime_unmute) if is_chime else mute_motion }}"
               eff_prio: "{{ chime_prio if is_chime else motion_prio }}"
               eff_snap: "{{ selected_cam if (use_snapshot_first and (selected_cam | length > 0)) else '' }}"
@@ -1303,7 +1384,7 @@ actions:
                       position: "{{ resolved_corner }}"
                       size: "{{ eff_size }}"
                       aspect_ratio: !input aspect_ratio
-                      auto_hide: "{{ eff_auto_hide | int }}"
+                      auto_hide: "{{ open_auto_hide | int }}"
                       show_title: !input show_title
                       camera_title: "{{ selected_title }}"
                       show_live_badge: "{{ show_live_flag }}"
@@ -1339,7 +1420,7 @@ actions:
                       position: "{{ resolved_corner }}"
                       size: "{{ eff_size }}"
                       aspect_ratio: !input aspect_ratio
-                      auto_hide: "{{ eff_auto_hide | int }}"
+                      auto_hide: "{{ open_auto_hide | int }}"
                       show_title: !input show_title
                       camera_title: "{{ selected_title }}"
                       show_live_badge: "{{ show_live_flag }}"
@@ -1493,6 +1574,114 @@ actions:
                         - condition: template
                           value_template: "{{ wait.trigger.event.data.action_id == 'action_2' }}"
                       sequence: !input notify_action_2_actions
+
+            - if:
+                - condition: template
+                  value_template: >
+                    {{ hold_active
+                       and will_open_pip
+                       and (not is_chime)
+                       and (trigger.id in ['binary_motion', 'general_motion']) }}
+              then:
+                - variables:
+                    hold_slot: "{{ 'TOP_RIGHT' if (use_auto_quad or use_split_dock) else resolved_corner }}"
+                    hold_deadline_ts: "{{ now().timestamp() + ([hold_cap_sec | int(120) - 10, 10] | max) }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ (same_cam_binary_entities | select('is_state', 'on') | list | length) == 0 }}"
+                  then:
+                    - delay:
+                        seconds: 1
+                    - if:
+                        - condition: template
+                          value_template: "{{ is_state(master_helper, 'on') and ((same_cam_binary_entities | select('is_state', 'on') | list | length) == 0) }}"
+                      then:
+                        - event: quickbars.open
+                          event_data:
+                            target_ids: "{{ target_app_ids }}"
+                            action: "extend_only"
+                            slot: "{{ hold_slot }}"
+                            rtsp_url: "{{ ('rtsp://' ~ go2rtc_host ~ '/' ~ selected_rtsp) if (selected_rtsp | length > 0) else '' }}"
+                            camera_entity: "{{ selected_cam }}"
+                            auto_hide: "{{ final_clear_sec | int }}"
+                            show_toast: false
+                  else:
+                    - repeat:
+                        while:
+                          - condition: template
+                            value_template: >
+                              {{ is_state(master_helper, 'on')
+                                 and (hold_until_clear_ent | string | trim | length > 0)
+                                 and is_state(hold_until_clear_ent | string | trim, 'on')
+                                 and ((same_cam_binary_entities | select('is_state', 'on') | list | length) > 0)
+                                 and (now().timestamp() < (hold_deadline_ts | float)) }}
+                        sequence:
+                          - wait_template: >
+                              {{ (same_cam_binary_entities | select('is_state', 'on') | list | length) == 0 }}
+                            timeout:
+                              seconds: 3
+                            continue_on_timeout: true
+                          - variables:
+                              live_final_clear: >
+                                {% if (hold_clear_secs_ent | string | trim | length > 0) and is_number(states(hold_clear_secs_ent | string | trim)) %}
+                                  {{ ([([ (states(hold_clear_secs_ent | string | trim) | float(5)) | int(5), 30 ] | min), 2] | max) }}
+                                {% else %}
+                                  {{ final_clear_sec | int(5) }}
+                                {% endif %}
+                              live_hold_extend: "{{ [live_final_clear | int + 7, 12] | max }}"
+                              cam_still_active: "{{ (same_cam_binary_entities | select('is_state', 'on') | list | length) > 0 }}"
+                              hold_still_on: >
+                                {{ (hold_until_clear_ent | string | trim | length > 0)
+                                   and is_state(hold_until_clear_ent | string | trim, 'on') }}
+                          - if:
+                              - condition: template
+                                value_template: "{{ cam_still_active and hold_still_on and is_state(master_helper, 'on') }}"
+                            then:
+                              - event: quickbars.open
+                                event_data:
+                                  target_ids: "{{ target_app_ids }}"
+                                  action: "extend_only"
+                                  slot: "{{ hold_slot }}"
+                                  rtsp_url: "{{ ('rtsp://' ~ go2rtc_host ~ '/' ~ selected_rtsp) if (selected_rtsp | length > 0) else '' }}"
+                                  camera_entity: "{{ selected_cam }}"
+                                  auto_hide: "{{ live_hold_extend | int }}"
+                                  show_toast: false
+                            else:
+                              - if:
+                                  - condition: template
+                                    value_template: "{{ is_state(master_helper, 'on') }}"
+                                then:
+                                  - event: quickbars.open
+                                    event_data:
+                                      target_ids: "{{ target_app_ids }}"
+                                      action: "extend_only"
+                                      slot: "{{ hold_slot }}"
+                                      rtsp_url: "{{ ('rtsp://' ~ go2rtc_host ~ '/' ~ selected_rtsp) if (selected_rtsp | length > 0) else '' }}"
+                                      camera_entity: "{{ selected_cam }}"
+                                      auto_hide: "{{ live_final_clear | int }}"
+                                      show_toast: false
+                                  - wait_template: >
+                                      {{ (same_cam_binary_entities | select('is_state', 'on') | list | length) > 0 }}
+                                    timeout:
+                                      seconds: "{{ live_final_clear | int }}"
+                                    continue_on_timeout: true
+                                  - if:
+                                      - condition: template
+                                        value_template: >
+                                          {{ ((same_cam_binary_entities | select('is_state', 'on') | list | length) > 0)
+                                             and (hold_until_clear_ent | string | trim | length > 0)
+                                             and is_state(hold_until_clear_ent | string | trim, 'on')
+                                             and is_state(master_helper, 'on') }}
+                                    then:
+                                      - event: quickbars.open
+                                        event_data:
+                                          target_ids: "{{ target_app_ids }}"
+                                          action: "extend_only"
+                                          slot: "{{ hold_slot }}"
+                                          rtsp_url: "{{ ('rtsp://' ~ go2rtc_host ~ '/' ~ selected_rtsp) if (selected_rtsp | length > 0) else '' }}"
+                                          camera_entity: "{{ selected_cam }}"
+                                          auto_hide: "{{ live_hold_extend | int }}"
+                                          show_toast: false
 
 
       # ── Branch B: Sync HA Helpers to kjm Quickbars TV Fleet Over WebSocket ──
