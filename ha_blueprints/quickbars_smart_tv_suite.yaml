@@ -1,7 +1,7 @@
 blueprint:
-  name: "kjm Quickbars Smart TV Camera & Alert Suite (v2.0.3)"
+  name: "kjm Quickbars Smart TV Camera & Alert Suite (v2.0.4)"
   description: >
-    All-in-one kjm Quickbars v2.0.3 Smart TV automation blueprint unifying motion & doorbell camera
+    All-in-one kjm Quickbars v2.0.4 Smart TV automation blueprint unifying motion & doorbell camera
     H.265/H.264 WebRTC/RTSP/HA-proxy PiP pop-ups, auto-track telephoto zoom vs wide lens selection per detection type,
     automatic H.264 stream selection for pre-v2.0.1 legacy TVs, separate Person vs Motion schedule ("when")
     and display/post-stop durations, Hold-Until-Clear countdown extension, snapshot-first frame preloading,
@@ -1159,7 +1159,8 @@ actions:
                       {%- if s -%}
                         {%- if entity.startswith('event.') -%}
                           {%- set ev_ts = as_timestamp(s.state, 0) -%}
-                          {%- set ev_t = s.attributes.get('event_type', '') -%}
+                          {%- set ev_obj = states.event[entity[6:]] -%}
+                          {%- set ev_t = ev_obj.attributes.get('event_type', '') if ev_obj else '' -%}
                           {%- set relevant_ev = (ev_t in (['camera_person', 'camera_face', 'doorbell_chime', 'ring'] + (['camera_motion'] if (allow_general_motion | bool) else [])))
                                                 or ('chime' in entity) -%}
                           {%- if relevant_ev and ev_ts > 0 and ((as_timestamp(now()) - ev_ts) >= -5) and ((as_timestamp(now()) - ev_ts) < ev_window) -%}
@@ -1205,7 +1206,8 @@ actions:
                     {%- if s -%}
                       {%- if entity.startswith('event.') -%}
                         {%- set ev_ts = as_timestamp(s.state, 0) -%}
-                        {%- set ev_t = s.attributes.get('event_type', '') -%}
+                        {%- set ev_obj = states.event[entity[6:]] -%}
+                        {%- set ev_t = ev_obj.attributes.get('event_type', '') if ev_obj else '' -%}
                         {%- set relevant_ev = (ev_t in (['camera_person', 'camera_face', 'doorbell_chime', 'ring'] + (['camera_motion'] if (allow_general_motion | bool) else [])))
                                               or ('chime' in entity) -%}
                         {%- set age = (now_ts - ev_ts) if ev_ts > 0 else 999999 -%}

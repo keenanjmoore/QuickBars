@@ -265,9 +265,8 @@ internal class WebRtcTextureView(
                 return true
             }
             pendingReleaseSurface = surface
+            return false
         }
-        runCatching { eglRenderer.releaseEglSurface {} }
-        return false
     }
 
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
@@ -591,11 +590,11 @@ internal fun CameraWebRtcView(
         val parsedResult = withContext(WebRtcEngine.signalingDispatcher) {
             val iceComplete = CompletableDeferred<Unit>()
             val lanUdpReady = CompletableDeferred<Unit>()
-            val lanTcpReady = CompletableDeferred<Unit>()
 
             val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+                tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
             }
 
             val pc = factory.createPeerConnection(
@@ -625,9 +624,6 @@ internal fun CameraWebRtcView(
                             val candLine = "a=" + candidate.sdp.removePrefix("a=")
                             if (isLanIpv4CandidateLine(candLine, "udp")) {
                                 lanUdpReady.complete(Unit)
-                            }
-                            if (isLanIpv4CandidateLine(candLine, "tcp")) {
-                                lanTcpReady.complete(Unit)
                             }
                         }
                     }
@@ -683,14 +679,8 @@ internal fun CameraWebRtcView(
                 return@withContext null
             }
 
-            if (wantIceTcp) {
-                withTimeoutOrNull(380L) {
-                    lanTcpReady.await()
-                }
-            } else {
-                withTimeoutOrNull(120L) {
-                    lanUdpReady.await()
-                }
+            withTimeoutOrNull(120L) {
+                lanUdpReady.await()
             }
 
             if (disposed.get() || pcHandle.isDisposed) return@withContext null
@@ -709,7 +699,7 @@ internal fun CameraWebRtcView(
                 return@withContext null
             }
             if (wantIceTcp) {
-                preferTcpCandidatesIfAvailable(localOfferSdp, whepResp.answerSdp)
+                preferTcpCandidatesIfAvailable(whepResp.answerSdp)
             } else {
                 whepResp.answerSdp to "udp"
             }
@@ -976,12 +966,10 @@ internal fun isLanIpv4CandidateLine(line: String, protocol: String): Boolean {
     return true
 }
 
-internal fun preferTcpCandidatesIfAvailable(offerSdp: String, answerSdp: String): Pair<String, String> {
-    val offerLines = normalizeSdpCrlf(offerSdp).split("\r\n")
+internal fun preferTcpCandidatesIfAvailable(answerSdp: String): Pair<String, String> {
     val answerLines = normalizeSdpCrlf(answerSdp).split("\r\n").filter { it.isNotBlank() }
-    val offerHasTcp = offerLines.any { isLanIpv4CandidateLine(it, "tcp") }
     val answerHasTcp = answerLines.any { isLanIpv4CandidateLine(it, "tcp") }
-    if (!offerHasTcp || !answerHasTcp) {
+    if (!answerHasTcp) {
         return normalizeSdpCrlf(answerSdp) to "udp"
     }
     val filtered = answerLines.filterNot { line ->

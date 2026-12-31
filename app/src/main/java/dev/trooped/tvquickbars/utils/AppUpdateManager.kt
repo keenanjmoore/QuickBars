@@ -67,7 +67,8 @@ object AppUpdateManager {
         54 to "2.0.0",
         55 to "2.0.1",
         56 to "2.0.2",
-        57 to "2.0.3"
+        57 to "2.0.3",
+        58 to "2.0.4"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -165,6 +166,13 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            58 -> listOf(
+                ChangeItem(
+                    title = "Active ICE-TCP HEVC Negotiation & Clean Deferred Surface Teardown",
+                    description = "Enables PeerConnection TcpCandidatePolicy so go2rtc passive TCP :8555 candidates trigger outbound lossless ICE-TCP on HEVC streams without blocking on local offer TCP gathering, and defers EGLSurface release cleanly behind MediaCodec disposal on releaseExecutor."
+                )
+            )
+
             57 -> listOf(
                 ChangeItem(
                     title = "Lossless HEVC ICE-TCP, Clean Off-UI Teardown & Smooth Hold-Fade",

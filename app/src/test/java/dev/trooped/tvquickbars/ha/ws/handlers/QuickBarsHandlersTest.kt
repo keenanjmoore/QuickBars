@@ -477,17 +477,6 @@ class QuickBarsHandlersTest {
 
     @Test
     fun hevc_ice_tcp_preference_and_extend_fade_continuity_work() {
-        val offerWithTcp = """
-            v=0
-            m=video 9 UDP/TLS/RTP/SAVPF 96
-            a=candidate:1 1 udp 2122260223 192.168.1.50 51000 typ host
-            a=candidate:2 1 tcp 1518280447 192.168.1.50 9 typ host tcptype active
-        """.trimIndent()
-        val offerUdpOnly = """
-            v=0
-            m=video 9 UDP/TLS/RTP/SAVPF 96
-            a=candidate:1 1 udp 2122260223 192.168.1.50 51000 typ host
-        """.trimIndent()
         val answerWithTcpAndUdp = """
             v=0
             m=video 9 UDP/TLS/RTP/SAVPF 96
@@ -500,22 +489,19 @@ class QuickBarsHandlersTest {
             a=candidate:1 1 udp 2113929215 192.168.1.146 8555 typ host
         """.trimIndent()
 
-        val (tcpAnswer, tcpMode) = dev.trooped.tvquickbars.camera.preferTcpCandidatesIfAvailable(offerWithTcp, answerWithTcpAndUdp)
+        val (tcpAnswer, tcpMode) = dev.trooped.tvquickbars.camera.preferTcpCandidatesIfAvailable(answerWithTcpAndUdp)
         assertEquals("tcp", tcpMode)
         assertTrue(tcpAnswer.contains(" tcp "))
         assertFalse(tcpAnswer.contains(" udp 2113929215"))
 
-        val (udpFallbackAnswer, udpFallbackMode) = dev.trooped.tvquickbars.camera.preferTcpCandidatesIfAvailable(offerWithTcp, answerUdpOnly)
+        val (udpFallbackAnswer, udpFallbackMode) = dev.trooped.tvquickbars.camera.preferTcpCandidatesIfAvailable(answerUdpOnly)
         assertEquals("udp", udpFallbackMode)
         assertTrue(udpFallbackAnswer.contains(" udp "))
-
-        val (_, noOfferTcpMode) = dev.trooped.tvquickbars.camera.preferTcpCandidatesIfAvailable(offerUdpOnly, answerWithTcpAndUdp)
-        assertEquals("udp", noOfferTcpMode)
 
         assertEquals(0.45f, CameraPipController.computeEffectiveFadeStartAlpha(0.90f, 0.20f, 0.45f, preserveCurrentAlpha = true), 0.001f)
         assertEquals(0.20f, CameraPipController.computeEffectiveFadeStartAlpha(0.90f, 0.20f, 0.05f, preserveCurrentAlpha = true), 0.001f)
         assertEquals(0.90f, CameraPipController.computeEffectiveFadeStartAlpha(0.90f, 0.20f, 0.45f, preserveCurrentAlpha = false), 0.001f)
-        assertEquals("2.0.3", AppUpdateManager.getVersionName(57))
+        assertEquals("2.0.4", AppUpdateManager.getVersionName(58))
     }
 
     @Test
