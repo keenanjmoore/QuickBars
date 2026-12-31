@@ -208,6 +208,30 @@ class QuickBarsHandlersTest {
     }
 
     @Test
+    fun safe_peer_connection_handle_guards_active_access_and_pre_disposal() {
+        val disposedItems = mutableListOf<String>()
+        val directExecutor = java.util.concurrent.Executor { it.run() }
+
+        val normal = dev.trooped.tvquickbars.camera.SafePeerConnectionHandle<String> { disposedItems += it }
+        assertFalse(normal.isDisposed)
+        assertTrue(normal.attachOrRelease("pc1", directExecutor))
+        assertEquals("pc1_sdp", normal.withActive { "${it}_sdp" })
+        normal.releaseAsync(directExecutor)
+        assertTrue(normal.isDisposed)
+        assertEquals(listOf("pc1"), disposedItems)
+        assertNull(normal.withActive { "${it}_after" })
+        normal.releaseAsync(directExecutor)
+        assertEquals(listOf("pc1"), disposedItems)
+
+        val preDisposed = dev.trooped.tvquickbars.camera.SafePeerConnectionHandle<String> { disposedItems += it }
+        preDisposed.releaseAsync(directExecutor)
+        assertTrue(preDisposed.isDisposed)
+        assertFalse(preDisposed.attachOrRelease("pc2", directExecutor))
+        assertEquals(listOf("pc1", "pc2"), disposedItems)
+        assertNull(preDisposed.withActive { it })
+    }
+
+    @Test
     fun open_handler_deduplicates_identical_event_context_ids() {
         assertFalse(QuickBarsOpenHandler.isDuplicateEventContextId(null))
         assertFalse(QuickBarsOpenHandler.isDuplicateEventContextId(""))

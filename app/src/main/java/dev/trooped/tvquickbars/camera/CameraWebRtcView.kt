@@ -72,11 +72,16 @@ import org.webrtc.SessionDescription
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 
 /**
  * Shared process-wide WebRTC EGL context, PeerConnectionFactory, WHEP HTTP client,
@@ -241,6 +246,68 @@ private data class WhepHttpResult(
     val error: String?
 )
 
+private class VideoTrackRef {
+    var track: VideoTrack? = null
+}
+
+/**
+ * Thread-safe lifecycle gate pairing PeerConnection creation, active JNI calls, and async
+ * native disposal so concurrent overlay eviction never dereferences a disposed native handle.
+ */
+internal class SafePeerConnectionHandle<T>(
+    private val closeAndDispose: (T) -> Unit
+) {
+    private val lock = Any()
+    private var instance: T? = null
+    @Volatile private var disposed = false
+
+    val isDisposed: Boolean
+        get() = disposed
+
+    fun attachOrRelease(created: T, executor: Executor): Boolean {
+        val alreadyDisposed = synchronized(lock) {
+            if (disposed) {
+                true
+            } else {
+                instance = created
+                false
+            }
+        }
+        if (alreadyDisposed) {
+            executor.execute {
+                synchronized(lock) {
+                    closeAndDispose(created)
+                }
+            }
+            return false
+        }
+        return true
+    }
+
+    fun <R> withActive(block: (T) -> R): R? {
+        synchronized(lock) {
+            val cur = instance
+            if (disposed || cur == null) return null
+            return block(cur)
+        }
+    }
+
+    fun releaseAsync(executor: Executor) {
+        val target = synchronized(lock) {
+            if (disposed) return
+            disposed = true
+            val cur = instance
+            instance = null
+            cur
+        } ?: return
+        executor.execute {
+            synchronized(lock) {
+                closeAndDispose(target)
+            }
+        }
+    }
+}
+
 /**
  * Direct native WebRTC (org.webrtc) WHEP PiP player talking to `kjm_quickbars_fleetd` `/api/v1/webrtc?src=<stream>`.
  * Shows a `<2ms` cached JPEG snapshot first, gathers LAN host ICE candidates without STUN,
@@ -294,7 +361,8 @@ internal fun CameraWebRtcView(
     val eglBase = initPair?.first
     val factory = initPair?.second
     val textureView = remember(webrtcUrl) { WebRtcTextureView(context) }
-    val attachedVideoTrack = remember(webrtcUrl) { mutableStateOf<VideoTrack?>(null) }
+    val trackLock = remember(webrtcUrl) { Any() }
+    val attachedVideoTrackRef = remember(webrtcUrl) { VideoTrackRef() }
     val fallbackTriggered = remember(webrtcUrl) { AtomicBoolean(false) }
     val disposed = remember(webrtcUrl, config.muteAudio) { AtomicBoolean(false) }
 
@@ -379,9 +447,31 @@ internal fun CameraWebRtcView(
         }
     }
 
-    var activePeerConnection by remember(webrtcUrl, config.muteAudio) { mutableStateOf<PeerConnection?>(null) }
+    val pcHandle = remember(webrtcUrl, config.muteAudio) {
+        SafePeerConnectionHandle<PeerConnection> { pc ->
+            runCatching { pc.close() }
+            runCatching { pc.dispose() }
+        }
+    }
+
+    // Registered BEFORE LaunchedEffect so LIFO teardown cancels coroutines before native disposal.
+    DisposableEffect(webrtcUrl, config.muteAudio) {
+        onDispose {
+            disposed.set(true)
+            val vt = synchronized(trackLock) {
+                val cur = attachedVideoTrackRef.track
+                attachedVideoTrackRef.track = null
+                cur
+            }
+            if (vt != null) {
+                runCatching { vt.removeSink(textureView) }
+            }
+            pcHandle.releaseAsync(WebRtcEngine.releaseExecutor)
+        }
+    }
 
     LaunchedEffect(webrtcUrl, config.muteAudio) {
+        if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
         if (eglBase == null || factory == null) {
             triggerFallback(immediateMjpeg = false, reason = "WEBRTC_INIT_ERROR")
             return@LaunchedEffect
@@ -395,15 +485,20 @@ internal fun CameraWebRtcView(
         }
 
         fun attachTrackIfVideo(track: MediaStreamTrack?) {
+            if (disposed.get() || pcHandle.isDisposed) return
             val vt = track as? VideoTrack ?: return
-            vt.setEnabled(true)
-            val prev = attachedVideoTrack.value
-            if (prev !== vt) {
+            synchronized(trackLock) {
+                if (disposed.get() || pcHandle.isDisposed) return
+                val prev = attachedVideoTrackRef.track
+                if (prev === vt) return
                 if (prev != null) {
                     runCatching { prev.removeSink(textureView) }
                 }
-                attachedVideoTrack.value = vt
-                vt.addSink(textureView)
+                attachedVideoTrackRef.track = vt
+                runCatching {
+                    vt.setEnabled(true)
+                    vt.addSink(textureView)
+                }
             }
         }
 
@@ -413,7 +508,7 @@ internal fun CameraWebRtcView(
                 override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
 
                 override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
-                    if (disposed.get()) return
+                    if (disposed.get() || pcHandle.isDisposed) return
                     if (newState == PeerConnection.IceConnectionState.FAILED) {
                         triggerFallback(immediateMjpeg = false, reason = "ICE_FAILED")
                     } else if (newState == PeerConnection.IceConnectionState.CLOSED && !isFirstFrameRendered) {
@@ -463,23 +558,29 @@ internal fun CameraWebRtcView(
             triggerFallback(immediateMjpeg = false, reason = "PEER_CONNECTION_NULL")
             return@LaunchedEffect
         }
-        activePeerConnection = pc
-
-        val recvOnly = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
-        val videoTransceiver = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, recvOnly)
-        attachTrackIfVideo(videoTransceiver?.receiver?.track())
-
-        if (!config.muteAudio) {
-            pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, recvOnly)
+        if (!pcHandle.attachOrRelease(pc, WebRtcEngine.releaseExecutor)) {
+            return@LaunchedEffect
         }
 
-        val offer = createOfferSuspend(pc)
+        val recvOnly = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
+        val videoTransceiver = pcHandle.withActive { curPc ->
+            val vTx = curPc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, recvOnly)
+            if (!config.muteAudio) {
+                curPc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, recvOnly)
+            }
+            vTx
+        } ?: return@LaunchedEffect
+        attachTrackIfVideo(videoTransceiver?.receiver?.track())
+
+        val offer = createOfferSuspend(pcHandle)
+        if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
         if (offer == null) {
             triggerFallback(immediateMjpeg = false, reason = "CREATE_OFFER_FAILED")
             return@LaunchedEffect
         }
 
-        val setLocalErr = setLocalDescriptionSuspend(pc, offer)
+        val setLocalErr = setLocalDescriptionSuspend(pcHandle, offer)
+        if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
         if (setLocalErr != null) {
             triggerFallback(immediateMjpeg = false, reason = "SET_LOCAL_SDP: $setLocalErr")
             return@LaunchedEffect
@@ -493,8 +594,11 @@ internal fun CameraWebRtcView(
             withTimeoutOrNull(15L) { iceComplete.await() }
         }
 
-        val localOfferSdp = pc.localDescription?.description ?: offer.description
-        val whepResp = postWhepOffer(webrtcUrl, localOfferSdp)
+        if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
+        val localOfferSdp = pcHandle.withActive { it.localDescription?.description ?: offer.description }
+            ?: return@LaunchedEffect
+        val whepResp = postWhepOffer(webrtcUrl, localOfferSdp, disposed)
+        if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
         if (whepResp.answerSdp.isNullOrBlank()) {
             val isClientOrGatewayErr = whepResp.statusCode in 400..499 || whepResp.statusCode == 502
             val hasRtspFallback = rtspFallbackUrl.startsWith("rtsp://", ignoreCase = true)
@@ -507,9 +611,10 @@ internal fun CameraWebRtcView(
         }
 
         val setRemoteErr = setRemoteDescriptionSuspend(
-            pc,
+            pcHandle,
             SessionDescription(SessionDescription.Type.ANSWER, whepResp.answerSdp)
         )
+        if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
         if (setRemoteErr != null) {
             Log.w(
                 tag,
@@ -522,27 +627,8 @@ internal fun CameraWebRtcView(
         // Watchdog for first rendered frame
         val watchdogMs = if (isNestStream) 12500L else 5500L
         delay(watchdogMs)
-        if (!isFirstFrameRendered) {
+        if (!isFirstFrameRendered && !disposed.get() && !pcHandle.isDisposed) {
             triggerFallback(immediateMjpeg = false, reason = "FIRST_FRAME_TIMEOUT_${watchdogMs}MS")
-        }
-    }
-
-    DisposableEffect(webrtcUrl, config.muteAudio) {
-        onDispose {
-            disposed.set(true)
-            val vt = attachedVideoTrack.value
-            attachedVideoTrack.value = null
-            if (vt != null) {
-                runCatching { vt.removeSink(textureView) }
-            }
-            val pc = activePeerConnection
-            activePeerConnection = null
-            if (pc != null) {
-                WebRtcEngine.releaseExecutor.execute {
-                    runCatching { pc.close() }
-                    runCatching { pc.dispose() }
-                }
-            }
         }
     }
 
@@ -613,101 +699,143 @@ internal fun CameraWebRtcView(
     }
 }
 
-private suspend fun createOfferSuspend(pc: PeerConnection): SessionDescription? =
+private suspend fun createOfferSuspend(pcHandle: SafePeerConnectionHandle<PeerConnection>): SessionDescription? =
     suspendCancellableCoroutine { cont ->
-        pc.createOffer(
-            object : SdpObserver {
-                override fun onCreateSuccess(sdp: SessionDescription?) {
-                    if (cont.isActive) cont.resume(sdp)
-                }
+        val started = pcHandle.withActive { pc ->
+            pc.createOffer(
+                object : SdpObserver {
+                    override fun onCreateSuccess(sdp: SessionDescription?) {
+                        if (cont.isActive) cont.resume(sdp)
+                    }
 
-                override fun onSetSuccess() = Unit
+                    override fun onSetSuccess() = Unit
 
-                override fun onCreateFailure(error: String?) {
-                    if (cont.isActive) cont.resume(null)
-                }
+                    override fun onCreateFailure(error: String?) {
+                        if (cont.isActive) cont.resume(null)
+                    }
 
-                override fun onSetFailure(error: String?) = Unit
-            },
-            MediaConstraints()
-        )
+                    override fun onSetFailure(error: String?) = Unit
+                },
+                MediaConstraints()
+            )
+        }
+        if (started == null && cont.isActive) {
+            cont.resume(null)
+        }
     }
 
-private suspend fun setLocalDescriptionSuspend(pc: PeerConnection, sdp: SessionDescription): String? =
+private suspend fun setLocalDescriptionSuspend(
+    pcHandle: SafePeerConnectionHandle<PeerConnection>,
+    sdp: SessionDescription
+): String? =
     suspendCancellableCoroutine { cont ->
-        pc.setLocalDescription(
-            object : SdpObserver {
-                override fun onCreateSuccess(sdp: SessionDescription?) = Unit
+        val started = pcHandle.withActive { pc ->
+            pc.setLocalDescription(
+                object : SdpObserver {
+                    override fun onCreateSuccess(sdp: SessionDescription?) = Unit
 
-                override fun onSetSuccess() {
-                    if (cont.isActive) cont.resume(null)
-                }
+                    override fun onSetSuccess() {
+                        if (cont.isActive) cont.resume(null)
+                    }
 
-                override fun onCreateFailure(error: String?) = Unit
+                    override fun onCreateFailure(error: String?) = Unit
 
-                override fun onSetFailure(error: String?) {
-                    if (cont.isActive) cont.resume(error ?: "setLocalDescription failed")
-                }
-            },
-            sdp
-        )
+                    override fun onSetFailure(error: String?) {
+                        if (cont.isActive) cont.resume(error ?: "setLocalDescription failed")
+                    }
+                },
+                sdp
+            )
+        }
+        if (started == null && cont.isActive) {
+            cont.resume("DISPOSED")
+        }
     }
 
-private suspend fun setRemoteDescriptionSuspend(pc: PeerConnection, sdp: SessionDescription): String? =
+private suspend fun setRemoteDescriptionSuspend(
+    pcHandle: SafePeerConnectionHandle<PeerConnection>,
+    sdp: SessionDescription
+): String? =
     suspendCancellableCoroutine { cont ->
-        pc.setRemoteDescription(
-            object : SdpObserver {
-                override fun onCreateSuccess(sdp: SessionDescription?) = Unit
+        val started = pcHandle.withActive { pc ->
+            pc.setRemoteDescription(
+                object : SdpObserver {
+                    override fun onCreateSuccess(sdp: SessionDescription?) = Unit
 
-                override fun onSetSuccess() {
-                    if (cont.isActive) cont.resume(null)
-                }
+                    override fun onSetSuccess() {
+                        if (cont.isActive) cont.resume(null)
+                    }
 
-                override fun onCreateFailure(error: String?) = Unit
+                    override fun onCreateFailure(error: String?) = Unit
 
-                override fun onSetFailure(error: String?) {
-                    if (cont.isActive) cont.resume(error ?: "setRemoteDescription failed")
-                }
-            },
-            sdp
-        )
+                    override fun onSetFailure(error: String?) {
+                        if (cont.isActive) cont.resume(error ?: "setRemoteDescription failed")
+                    }
+                },
+                sdp
+            )
+        }
+        if (started == null && cont.isActive) {
+            cont.resume("DISPOSED")
+        }
     }
 
-private suspend fun postWhepOffer(webrtcUrl: String, offerSdp: String): WhepHttpResult =
-    withContext(Dispatchers.IO) {
-        try {
-            val mediaType = "application/sdp; charset=utf-8".toMediaType()
-            val req = Request.Builder()
-                .url(webrtcUrl)
-                .header("Accept", "application/sdp, application/json")
-                .post(offerSdp.toRequestBody(mediaType))
-                .build()
-            WebRtcEngine.whepHttpClient.newCall(req).execute().use { resp ->
-                val rawBody = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    return@withContext WhepHttpResult(
+private suspend fun postWhepOffer(
+    webrtcUrl: String,
+    offerSdp: String,
+    disposed: AtomicBoolean
+): WhepHttpResult = suspendCancellableCoroutine { cont ->
+    if (disposed.get()) {
+        if (cont.isActive) cont.resume(WhepHttpResult(0, null, "DISPOSED"))
+        return@suspendCancellableCoroutine
+    }
+    val mediaType = "application/sdp; charset=utf-8".toMediaType()
+    val req = Request.Builder()
+        .url(webrtcUrl)
+        .header("Accept", "application/sdp, application/json")
+        .post(offerSdp.toRequestBody(mediaType))
+        .build()
+    val call = WebRtcEngine.whepHttpClient.newCall(req)
+    cont.invokeOnCancellation {
+        runCatching { call.cancel() }
+    }
+    call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            if (cont.isActive) {
+                cont.resume(WhepHttpResult(0, null, e.message ?: "WHEP request failed"))
+            }
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            response.use { resp ->
+                val rawBody = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                val result = if (!resp.isSuccessful) {
+                    WhepHttpResult(
                         statusCode = resp.code,
                         answerSdp = null,
                         error = "HTTP ${resp.code}: ${rawBody.take(120)}"
                     )
-                }
-                val trimmedStart = rawBody.trimStart()
-                val rawSdp = if (trimmedStart.startsWith("{")) {
-                    runCatching { JSONObject(trimmedStart).optString("sdp", "") }.getOrNull().orEmpty()
                 } else {
-                    rawBody
+                    val trimmedStart = rawBody.trimStart()
+                    val rawSdp = if (trimmedStart.startsWith("{")) {
+                        runCatching { JSONObject(trimmedStart).optString("sdp", "") }.getOrNull().orEmpty()
+                    } else {
+                        rawBody
+                    }
+                    val parsedSdp = normalizeSdpCrlf(rawSdp)
+                    if (parsedSdp.isBlank() || !parsedSdp.contains("v=")) {
+                        WhepHttpResult(resp.code, null, "Empty/invalid SDP answer")
+                    } else {
+                        WhepHttpResult(resp.code, parsedSdp, null)
+                    }
                 }
-                val parsedSdp = normalizeSdpCrlf(rawSdp)
-                if (parsedSdp.isBlank() || !parsedSdp.contains("v=")) {
-                    WhepHttpResult(resp.code, null, "Empty/invalid SDP answer")
-                } else {
-                    WhepHttpResult(resp.code, parsedSdp, null)
+                if (cont.isActive) {
+                    cont.resume(result)
                 }
             }
-        } catch (t: Throwable) {
-            WhepHttpResult(0, null, t.message ?: "WHEP request failed")
         }
-    }
+    })
+}
 
 internal fun normalizeSdpCrlf(raw: String): String {
     val lines = raw.replace("\r\n", "\n")
