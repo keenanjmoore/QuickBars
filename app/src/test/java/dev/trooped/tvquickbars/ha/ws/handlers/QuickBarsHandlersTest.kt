@@ -217,6 +217,29 @@ class QuickBarsHandlersTest {
         assertFalse(QuickBarsOpenHandler.isDuplicateEventContextId(ctx1))
         assertTrue(QuickBarsOpenHandler.isDuplicateEventContextId(ctx1))
         assertFalse(QuickBarsOpenHandler.isDuplicateEventContextId(ctx2))
+
+        val sharedCtx = "01MB6F_SHARED_AUTOMATION_CTX"
+        val ev1 = JSONObject()
+            .put("context", JSONObject().put("id", sharedCtx))
+            .put("time_fired", "2026-12-31T18:07:00.619+00:00")
+        val ev1Dup = JSONObject()
+            .put("context", JSONObject().put("id", sharedCtx))
+            .put("time_fired", "2026-12-31T18:07:00.619+00:00")
+        val ev2 = JSONObject()
+            .put("context", JSONObject().put("id", sharedCtx))
+            .put("time_fired", "2026-12-31T18:07:04.128+00:00")
+        val evNoTime = JSONObject()
+            .put("context", JSONObject().put("id", "01MB6F_NO_TIME_CTX"))
+
+        val key1 = QuickBarsOpenHandler.buildEventDedupKey(ev1)
+        val key1Dup = QuickBarsOpenHandler.buildEventDedupKey(ev1Dup)
+        val key2 = QuickBarsOpenHandler.buildEventDedupKey(ev2)
+        assertEquals(key1, key1Dup)
+        assertFalse(key1 == key2)
+        assertEquals("01MB6F_NO_TIME_CTX", QuickBarsOpenHandler.buildEventDedupKey(evNoTime))
+        assertFalse(QuickBarsOpenHandler.isDuplicateEventContextId(key1))
+        assertTrue(QuickBarsOpenHandler.isDuplicateEventContextId(key1Dup))
+        assertFalse(QuickBarsOpenHandler.isDuplicateEventContextId(key2))
     }
 
     @Test

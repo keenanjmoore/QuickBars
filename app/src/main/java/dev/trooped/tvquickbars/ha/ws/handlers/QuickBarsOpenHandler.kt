@@ -17,12 +17,6 @@ class QuickBarsOpenHandler : dev.trooped.tvquickbars.ha.ws.WsHandler {
     }
 
     override fun handle(event: JSONObject, ctx: HaClientBridge) {
-        val eventCtxId = event.optJSONObject("context")?.optString("id", "")
-        if (isDuplicateEventContextId(eventCtxId)) {
-            Log.d(TAG, "Ignoring duplicate quickbars.open delivery for context=$eventCtxId")
-            return
-        }
-
         val context = ctx.getContext() ?: run {
             Log.w(TAG, "Cannot handle event: Context is not available.")
             return
@@ -38,9 +32,15 @@ class QuickBarsOpenHandler : dev.trooped.tvquickbars.ha.ws.WsHandler {
             return
         }
 
-        // Action specified in quickbars.open
+        // Action specified in quickbars.open (never deduplicated by parent automation context.id)
         parseActionRequest(data)?.let { actionReq ->
             ctx.listener.onCameraRequest(actionReq)
+            return
+        }
+
+        val dedupKey = buildEventDedupKey(event)
+        if (isDuplicateEventContextId(dedupKey)) {
+            Log.d(TAG, "Ignoring duplicate quickbars.open delivery for key=$dedupKey")
             return
         }
 
@@ -187,7 +187,24 @@ class QuickBarsOpenHandler : dev.trooped.tvquickbars.ha.ws.WsHandler {
         private val recentContextIds = LinkedHashSet<String>()
 
         /**
-         * Tracks recently dispatched Home Assistant event `context.id` ULIDs (bounded at 64 entries)
+         * Builds a per-event deduplication key combining `context.id` and `time_fired` so
+         * duplicate WebSocket deliveries of the same event are suppressed while sequential
+         * events emitted by the same automation run remain distinct.
+         */
+        internal fun buildEventDedupKey(event: JSONObject): String? {
+            val ctxId = event.optJSONObject("context")
+                ?.optString("id", "")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                ?: return null
+            val timeFired = event.optString("time_fired", "")
+                .trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            return if (timeFired != null) "$ctxId|$timeFired" else ctxId
+        }
+
+        /**
+         * Tracks recently dispatched Home Assistant event deduplication keys (bounded at 64 entries)
          * so duplicate WebSocket deliveries of the same event do not double-trigger `OPEN_PIP`.
          */
         internal fun isDuplicateEventContextId(ctxId: String?): Boolean {
