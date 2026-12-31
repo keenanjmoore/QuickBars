@@ -40,6 +40,20 @@ func TestValidationAndMappingHelpers(t *testing.T) {
 	if got := MapWebRTCStream("front_door"); got != "front_door" {
 		t.Fatalf("MapWebRTCStream(front_door) = %q, want front_door", got)
 	}
+	h265Offer := []byte("v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96 98\r\na=rtpmap:96 H265/90000\r\n")
+	h264Offer := []byte("v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 98\r\na=rtpmap:98 H264/90000\r\n")
+	if got := MapWebRTCStreamForOffer("porch_zoom_hd", h265Offer); got != "porch_zoom_hd" {
+		t.Fatalf("MapWebRTCStreamForOffer(porch_zoom_hd, H265) = %q, want porch_zoom_hd", got)
+	}
+	if got := MapWebRTCStreamForOffer("porch_zoom_hd", h264Offer); got != "porch_right" {
+		t.Fatalf("MapWebRTCStreamForOffer(porch_zoom_hd, H264) = %q, want porch_right", got)
+	}
+	if got := MapWebRTCStreamForOffer("grill_zoom_hd", h264Offer); got != "grill_corner_right" {
+		t.Fatalf("MapWebRTCStreamForOffer(grill_zoom_hd, H264) = %q, want grill_corner_right", got)
+	}
+	if got := resolveFrameCacheStream("porch_zoom"); got != "porch_zoom_hd" {
+		t.Fatalf("resolveFrameCacheStream(porch_zoom) = %q, want porch_zoom_hd", got)
+	}
 
 	if got := NestStreamForStateChange("binary_sensor.garage_person_occupancy", "on", "off"); got != "nest_garage_raw" {
 		t.Fatalf("unexpected garage binary mapping: %q", got)

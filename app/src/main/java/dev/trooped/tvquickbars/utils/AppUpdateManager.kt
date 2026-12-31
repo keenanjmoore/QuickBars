@@ -63,7 +63,8 @@ object AppUpdateManager {
         50 to "1.9.6",
         51 to "1.9.7",
         52 to "1.9.8",
-        53 to "1.9.9"
+        53 to "1.9.9",
+        54 to "2.0.0"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -161,6 +162,13 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            54 -> listOf(
+                ChangeItem(
+                    title = "Native WebRTC H.265 (HEVC) WHEP & Shield RAM Trim",
+                    description = "Upgrades embedded WebRTC to io.github.webrtc-sdk:android:144.7559.15 with full native H.265/HEVC RTP depacketization and hardware MediaCodec preferences for 1080p Reolink TrackMix Telephoto Zoom streams alongside H.264 Doorbell/Nest feeds, accelerates LAN ICE gathering, and frees idle snapshot buffers under Android memory trim."
+                )
+            )
+
             53 -> listOf(
                 ChangeItem(
                     title = "4-Corner Shield Tube Support & Coalesced Slot Swaps",

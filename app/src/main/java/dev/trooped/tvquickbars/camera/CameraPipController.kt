@@ -102,7 +102,29 @@ class CameraPipController(
     private val recentErrors = ArrayDeque<String>(6)
     @Volatile private var lastPublishedActiveSlots: List<String>? = null
     @Volatile private var lastPublishedActiveCodecs: Map<String, String>? = null
+    private var idleTrimRunnable: Runnable? = null
     private var showToastOnToggle: Boolean = false
+
+    private fun cancelIdleSnapshotTrim() {
+        idleTrimRunnable?.let { mainHandler.removeCallbacks(it) }
+        idleTrimRunnable = null
+    }
+
+    private fun scheduleIdleSnapshotTrimIfEmpty() {
+        if (activeOverlays.isNotEmpty()) return
+        cancelIdleSnapshotTrim()
+        val r = Runnable {
+            idleTrimRunnable = null
+            if (activeOverlays.isEmpty()) {
+                val cleared = clearPrefetchedSnapshots()
+                if (cleared > 0) {
+                    Log.d(TAG, "Trimmed $cleared idle cached PiP snapshots")
+                }
+            }
+        }
+        idleTrimRunnable = r
+        mainHandler.postDelayed(r, 45_000L)
+    }
 
     private fun currentSlotForOwner(owner: ComposeViewLifecycleOwner): String? =
         activeOverlays.entries.firstOrNull { it.value.lifecycleOwner === owner }?.key
@@ -792,6 +814,7 @@ class CameraPipController(
 
     @MainThread
     fun show(spec: CameraPipSpec, onRetrigger: String = "toggle", allowMultiple: Boolean = true): Unit = runOnMain {
+        cancelIdleSnapshotTrim()
         if (!Settings.canDrawOverlays(context)) {
             showToast("Overlay permission required")
             return@runOnMain
@@ -1323,6 +1346,7 @@ class CameraPipController(
         }
         try { owner.destroy() } catch (_: Throwable) {}
         if (publishTelemetry) syncActiveTelemetry()
+        scheduleIdleSnapshotTrimIfEmpty()
     }
 
     @MainThread
@@ -1605,10 +1629,17 @@ class CameraPipController(
             return if (totalRamMb in 1..2500) minOf(cfg, 2) else cfg
         }
 
+        private fun monotonicNowMs(): Long =
+            try {
+                SystemClock.elapsedRealtime()
+            } catch (_: Throwable) {
+                System.nanoTime() / 1_000_000L
+            }
+
         internal fun hasFreshPrefetchedSnapshot(url: String?, maxAgeMs: Long = 2_000L): Boolean {
             if (url.isNullOrBlank()) return false
             val entry = snapshotCache[url] ?: return false
-            return SystemClock.elapsedRealtime() - entry.first <= maxAgeMs
+            return monotonicNowMs() - entry.first <= maxAgeMs
         }
 
         /**
@@ -1700,13 +1731,21 @@ class CameraPipController(
                 val oldest = snapshotCache.entries.minByOrNull { it.value.first }?.key
                 if (oldest != null) snapshotCache.remove(oldest)
             }
-            snapshotCache[url] = SystemClock.elapsedRealtime() to bytes
+            snapshotCache[url] = monotonicNowMs() to bytes
         }
 
         fun consumePrefetchedSnapshot(url: String?): ByteArray? {
             if (url.isNullOrBlank()) return null
             val entry = snapshotCache.remove(url) ?: return null
-            return if (SystemClock.elapsedRealtime() - entry.first <= 10_000L) entry.second else null
+            return if (monotonicNowMs() - entry.first <= 10_000L) entry.second else null
+        }
+
+        fun prefetchedSnapshotCount(): Int = snapshotCache.size
+
+        fun clearPrefetchedSnapshots(): Int {
+            val count = snapshotCache.size
+            snapshotCache.clear()
+            return count
         }
 
         /**

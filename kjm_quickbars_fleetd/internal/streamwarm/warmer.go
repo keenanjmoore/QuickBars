@@ -28,19 +28,19 @@ const (
 	DefaultNestWHEPTimeout   = 12 * time.Second
 	DefaultNestFrameTimeout  = 6500 * time.Millisecond
 	DefaultFrameMaxAge       = 15 * time.Second
-	DefaultFrameTick         = 1200 * time.Millisecond
+	DefaultFrameTick         = 2000 * time.Millisecond
 	DefaultRTSPReadDead      = 45 * time.Second
 	DefaultOPTIONSKeepalv    = 25 * time.Second
 )
 
 // DefaultPersistentStreams are kept permanently warm on 127.0.0.1:8554 so Reolink sub-streams
-// immediately deliver an IDR keyframe + cached JPEG without waiting for camera RTSP setup.
+// and TrackMix H.265 1080p telephoto zoom feeds immediately deliver an IDR keyframe + cached JPEG.
 var DefaultPersistentStreams = []string{
 	"front_door",
 	"porch_left",
-	"porch_right",
+	"porch_zoom_hd",
 	"grill_corner_left",
-	"grill_corner_right",
+	"grill_zoom_hd",
 }
 
 // Config configures the stream Warmer, JPEG snapshot cache, and WHEP signaling proxy.
@@ -175,6 +175,49 @@ func MapWebRTCStream(src string) string {
 		return src + "_raw"
 	}
 	return src
+}
+
+// OfferSupportsH265 reports whether an SDP offer advertises H.265/HEVC RTP payload reception.
+func OfferSupportsH265(offerSDP []byte) bool {
+	if len(offerSDP) == 0 {
+		return false
+	}
+	upper := bytes.ToUpper(offerSDP)
+	return bytes.Contains(upper, []byte("H265/90000")) || bytes.Contains(upper, []byte("HEVC/90000"))
+}
+
+var legacyH264FallbackStreams = map[string]string{
+	"porch_zoom_hd": "porch_right",
+	"porch_wide_4k": "porch_left",
+	"grill_zoom_hd": "grill_corner_right",
+	"grill_wide_4k": "grill_corner_left",
+}
+
+// MapWebRTCStreamForOffer maps Nest streams to raw WebRTC sources and transparently falls back from
+// HEVC HD streams to their matching H.264 sub-stream when a legacy client's SDP offer omits H265/90000.
+func MapWebRTCStreamForOffer(src string, offerSDP []byte) string {
+	mapped := MapWebRTCStream(src)
+	if fallback, isHevcStream := legacyH264FallbackStreams[mapped]; isHevcStream && !OfferSupportsH265(offerSDP) {
+		return fallback
+	}
+	return mapped
+}
+
+var frameCacheAliases = map[string]string{
+	"porch_wide":         "porch_left",
+	"porch_zoom":         "porch_zoom_hd",
+	"porch_right":        "porch_zoom_hd",
+	"grill_wide":         "grill_corner_left",
+	"grill_zoom":         "grill_zoom_hd",
+	"grill_corner_right": "grill_zoom_hd",
+}
+
+func resolveFrameCacheStream(stream string) string {
+	mapped := MapWebRTCStream(stream)
+	if alias, ok := frameCacheAliases[mapped]; ok {
+		return alias
+	}
+	return mapped
 }
 
 // IsValidJPEG checks that b starts with JPEG SOI (0xFFD8) and ends with EOI (0xFFD9).
@@ -357,7 +400,7 @@ func (w *Warmer) GetFrame(ctx context.Context, stream string) (data []byte, hit 
 	if !IsValidStreamName(stream) {
 		return nil, false, fmt.Errorf("invalid stream name %q", stream)
 	}
-	mapped := MapWebRTCStream(stream)
+	mapped := resolveFrameCacheStream(stream)
 	if ctx == nil {
 		ctx = w.rootCtx
 	}
@@ -393,14 +436,15 @@ func (w *Warmer) GetFrame(ctx context.Context, stream string) (data []byte, hit 
 	return cp, false, nil
 }
 
-// ProxyWebRTC validates stream, maps `nest_*` -> `nest_*_raw`, forwards the WHEP SDP offer
+// ProxyWebRTC validates stream, maps `nest_*` -> `nest_*_raw` (and downgrades HEVC HD streams to
+// H.264 sub-streams when legacy clients omit H265/90000), forwards the WHEP SDP offer
 // to go2rtc `/api/webrtc?src=<mapped>`, and only starts a 90s Nest pre-warm AFTER a 2xx handshake
 // (setting a 10m failure cooldown on 4xx/5xx so offline SDM cameras are not retried aggressively).
 func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, offerBody []byte) (int, string, []byte, error) {
 	if !IsValidStreamName(stream) {
 		return http.StatusBadRequest, "text/plain", nil, fmt.Errorf("invalid stream name %q", stream)
 	}
-	mapped := MapWebRTCStream(stream)
+	mapped := MapWebRTCStreamForOffer(stream, offerBody)
 	if ctx == nil {
 		ctx = w.rootCtx
 	}
@@ -484,6 +528,8 @@ func (w *Warmer) fetchJPEG(ctx context.Context, stream string) ([]byte, error) {
 	timeout := 2500 * time.Millisecond
 	if strings.HasPrefix(stream, "nest_") {
 		timeout = DefaultNestFrameTimeout
+	} else if strings.HasSuffix(stream, "_hd") || strings.HasSuffix(stream, "_4k") {
+		timeout = 4000 * time.Millisecond
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

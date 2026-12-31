@@ -2,11 +2,13 @@ package dev.trooped.tvquickbars
 
 import android.app.ActivityManager
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import dev.trooped.tvquickbars.camera.CameraPipController
 import dev.trooped.tvquickbars.data.AppIdProvider
 import dev.trooped.tvquickbars.persistence.AppPrefs
 import dev.trooped.tvquickbars.persistence.SavedEntitiesManager
@@ -76,6 +78,15 @@ class QuickBarsApp : Application(), ImageLoaderFactory {
             .crossfade(false)
             .okHttpClient { SharedHttpClients.mediaFetch }
             .build()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            CameraPipController.clearPrefetchedSnapshots()
+        }
     }
 
     companion object {

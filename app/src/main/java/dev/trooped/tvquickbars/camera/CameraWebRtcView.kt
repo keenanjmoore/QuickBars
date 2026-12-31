@@ -66,6 +66,7 @@ import org.webrtc.MediaStream
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpCapabilities
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
@@ -338,6 +339,7 @@ internal fun CameraWebRtcView(
     val tag = "CameraWebRtcView"
 
     var isFirstFrameRendered by remember(webrtcUrl) { mutableStateOf(false) }
+    var negotiatedCodec by remember(webrtcUrl) { mutableStateOf("webrtc:h264") }
     var snapshotBmp by remember(fastSnapshotUrl, snapshotUrl) { mutableStateOf<Bitmap?>(null) }
     var videoW by remember(webrtcUrl) { mutableStateOf(0) }
     var videoH by remember(webrtcUrl) { mutableStateOf(0) }
@@ -434,10 +436,10 @@ internal fun CameraWebRtcView(
         textureView.onFirstFrameRendered = {
             if (!isFirstFrameRendered) {
                 isFirstFrameRendered = true
-                latestOnCodecActive("webrtc:h264")
+                latestOnCodecActive(negotiatedCodec)
                 val ttff = (SystemClock.elapsedRealtime() - openedAtElapsedMs).coerceAtLeast(1L)
                 latestOnFirstFrame(ttff)
-                Log.i(tag, "WEBRTC_FIRST_FRAME url=$webrtcUrl size=${videoW}x${videoH} ttffMs=$ttff")
+                Log.i(tag, "WEBRTC_FIRST_FRAME url=$webrtcUrl codec=$negotiatedCodec size=${videoW}x${videoH} ttffMs=$ttff")
             }
         }
 
@@ -565,6 +567,7 @@ internal fun CameraWebRtcView(
         val recvOnly = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
         val videoTransceiver = pcHandle.withActive { curPc ->
             val vTx = curPc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, recvOnly)
+            applyHardwareCodecPreferences(factory, vTx, preferH265 = preferH265ForUrl(webrtcUrl))
             if (!config.muteAudio) {
                 curPc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, recvOnly)
             }
@@ -586,12 +589,9 @@ internal fun CameraWebRtcView(
             return@LaunchedEffect
         }
 
-        // Wait only until first non-loopback IPv4 UDP LAN host candidate is ready (~15-20ms)
-        withTimeoutOrNull(180L) {
+        // Fast-path ICE gathering: stop waiting as soon as first non-loopback IPv4 UDP LAN host candidate is ready.
+        withTimeoutOrNull(120L) {
             lanUdpReady.await()
-        }
-        if (!iceComplete.isCompleted) {
-            withTimeoutOrNull(15L) { iceComplete.await() }
         }
 
         if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
@@ -608,6 +608,11 @@ internal fun CameraWebRtcView(
                 reason = whepResp.error ?: "WHEP HTTP ${whepResp.statusCode}"
             )
             return@LaunchedEffect
+        }
+
+        negotiatedCodec = parseNegotiatedVideoCodecFromSdp(whepResp.answerSdp)
+        if (isFirstFrameRendered) {
+            latestOnCodecActive(negotiatedCodec)
         }
 
         val setRemoteErr = setRemoteDescriptionSuspend(
@@ -845,4 +850,88 @@ internal fun normalizeSdpCrlf(raw: String): String {
         .filter { it.isNotBlank() }
     if (lines.isEmpty()) return ""
     return lines.joinToString("\r\n", postfix = "\r\n")
+}
+
+internal fun preferH265ForUrl(webrtcUrl: String): Boolean {
+    val lower = webrtcUrl.lowercase()
+    return lower.contains("_hd") ||
+        lower.contains("_h265") ||
+        lower.contains("_hevc") ||
+        lower.contains("_4k") ||
+        lower.contains("_main") ||
+        lower.contains("codec=h265")
+}
+
+private fun applyHardwareCodecPreferences(
+    factory: PeerConnectionFactory,
+    transceiver: RtpTransceiver,
+    preferH265: Boolean
+) {
+    runCatching {
+        val allCodecs = factory.getRtpReceiverCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)?.codecs
+            ?: return@runCatching
+        val h265 = ArrayList<RtpCapabilities.CodecCapability>(4)
+        val h264 = ArrayList<RtpCapabilities.CodecCapability>(4)
+        val aux = ArrayList<RtpCapabilities.CodecCapability>(4)
+        for (c in allCodecs) {
+            val mime = c.mimeType?.lowercase().orEmpty()
+            val name = c.name?.lowercase().orEmpty()
+            when {
+                mime == "video/h265" || mime == "video/hevc" || name == "h265" || name == "hevc" -> h265.add(c)
+                mime == "video/h264" || name == "h264" -> h264.add(c)
+                mime == "video/rtx" || mime == "video/red" || mime == "video/ulpfec" || mime == "video/flexfec-03" -> aux.add(c)
+            }
+        }
+        if (h265.isEmpty() && h264.isEmpty()) return@runCatching
+        val ordered = ArrayList<RtpCapabilities.CodecCapability>(allCodecs.size)
+        if (preferH265) {
+            ordered.addAll(h265)
+            ordered.addAll(h264)
+        } else {
+            ordered.addAll(h264)
+            ordered.addAll(h265)
+        }
+        ordered.addAll(aux)
+        transceiver.setCodecPreferences(ordered)
+    }
+}
+
+internal fun parseNegotiatedVideoCodecFromSdp(answerSdp: String?): String {
+    if (answerSdp.isNullOrBlank()) return "webrtc:h264"
+    val videoPts = mutableListOf<String>()
+    val rtpmapByPt = HashMap<String, String>()
+    var inVideo = false
+    for (rawLine in answerSdp.replace("\r\n", "\n").replace('\r', '\n').split('\n')) {
+        val line = rawLine.trim()
+        if (line.startsWith("m=")) {
+            inVideo = line.startsWith("m=video ")
+            if (inVideo) {
+                val parts = line.split(' ').filter { it.isNotBlank() }
+                if (parts.size > 3) {
+                    videoPts.clear()
+                    videoPts.addAll(parts.subList(3, parts.size))
+                }
+            }
+            continue
+        }
+        if (inVideo && line.startsWith("a=rtpmap:", ignoreCase = true)) {
+            val rest = line.substring(9).trim()
+            val spaceIdx = rest.indexOf(' ')
+            if (spaceIdx > 0) {
+                val pt = rest.substring(0, spaceIdx).trim()
+                val codec = rest.substring(spaceIdx + 1).substringBefore('/').trim().lowercase()
+                rtpmapByPt[pt] = codec
+            }
+        }
+    }
+    for (pt in videoPts) {
+        when (rtpmapByPt[pt]) {
+            "h265", "hevc" -> return "webrtc:h265"
+            "h264" -> return "webrtc:h264"
+            "av1" -> return "webrtc:av1"
+            "vp9" -> return "webrtc:vp9"
+            "vp8" -> return "webrtc:vp8"
+        }
+    }
+    return "webrtc:h264"
 }

@@ -1,11 +1,12 @@
 blueprint:
-  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.9.9)"
+  name: "kjm Quickbars Smart TV Camera & Alert Suite (v2.0.0)"
   description: >
-    All-in-one kjm Quickbars v1.9.9 Smart TV automation blueprint unifying motion & doorbell camera WebRTC/RTSP/HA-proxy
-    PiP pop-ups, Hold-Until-Clear post-stop countdown extension, Person-only vs Person-or-Motion trigger mode,
+    All-in-one kjm Quickbars v2.0.0 Smart TV automation blueprint unifying motion & doorbell camera
+    H.265/H.264 WebRTC/RTSP/HA-proxy PiP pop-ups, auto-track telephoto zoom vs wide lens selection per detection type,
+    separate Person vs Motion schedule ("when") and display/post-stop durations, Hold-Until-Clear countdown extension,
     snapshot-first frame preloading, non-overlapping corner collision resolution, 2-Cam Split Dock
-    & Auto Quad View, awake-only targeting (with Sabrina Google TV fleet support), detection-class accent borders,
-    cross-sensor dedup, night/cinema ambient opacity dimming, Guest Privacy Mode, full HUD styling,
+    & 4-Camera Hardware Quad View, awake-only targeting (with Sabrina Google TV fleet support), detection-class
+    accent borders, cross-sensor dedup, night/cinema ambient opacity dimming, Guest Privacy Mode, full HUD styling,
     optional in-PiP Doorbell Quick-Action pills, Doorbell Plex auto-pause/resume, Android TV TTS alerts,
     debounced helper config sync, per-TV Cinema DND, Shield offline watchdogs, and post-playback A11y rebind.
   domain: automation
@@ -67,9 +68,21 @@ blueprint:
               multiple: true
               domain: binary_sensor
         detection_mode_helper:
-          name: Detection Trigger Mode Helper (Optional)
-          description: input_select switching between 'Person Only' and 'Person or Motion' on the dashboard.
+          name: Legacy Detection Trigger Mode Helper (Optional)
+          description: Fallback input_select when dedicated Motion Schedule Helper is unset.
           default: ""
+          selector:
+            text: {}
+        person_schedule_helper:
+          name: Person Pop-Ups Schedule Helper ("When")
+          description: "input_select controlling when Person/Animal pop-ups show (Always, Night Only, Daytime Only, TV Idle Only, Off)."
+          default: input_select.quickbars_person_schedule
+          selector:
+            text: {}
+        motion_schedule_helper:
+          name: Motion Pop-Ups Schedule Helper ("When")
+          description: "input_select controlling when General Motion/Vehicle pop-ups show (Off, Always, Night Only, Daytime Only, TV Idle Only)."
+          default: input_select.quickbars_motion_schedule
           selector:
             text: {}
         per_camera_cooldown_seconds:
@@ -488,9 +501,33 @@ blueprint:
           selector:
             text: {}
         hold_clear_seconds_helper:
-          name: Post-Stop Clear Timer Helper (Optional)
-          description: input_number helper (2-30s, default 5s) used as the countdown once person/motion clears.
+          name: Fallback Post-Stop Clear Timer Helper (Optional)
+          description: input_number helper (2-30s, default 5s) used when dedicated Person/Motion clear timer helpers are unset.
           default: ""
+          selector:
+            text: {}
+        person_display_seconds_helper:
+          name: Person Display Duration Helper (Seconds)
+          description: input_number helper (5-90s) overriding auto-hide for Person/Animal pop-ups.
+          default: input_number.quickbars_person_display_seconds
+          selector:
+            text: {}
+        person_hold_clear_seconds_helper:
+          name: Person Post-Stop Clear Timer Helper (Seconds)
+          description: input_number helper (2-30s) used after Person/Animal activity stops while Hold-Until-Clear is ON.
+          default: input_number.quickbars_person_hold_clear_seconds
+          selector:
+            text: {}
+        motion_display_seconds_helper:
+          name: Motion Display Duration Helper (Seconds)
+          description: input_number helper (5-60s) overriding auto-hide for General Motion/Vehicle pop-ups.
+          default: input_number.quickbars_motion_display_seconds
+          selector:
+            text: {}
+        motion_hold_clear_seconds_helper:
+          name: Motion Post-Stop Clear Timer Helper (Seconds)
+          description: input_number helper (2-30s) used after Motion/Vehicle activity stops while Hold-Until-Clear is ON.
+          default: input_number.quickbars_motion_hold_clear_seconds
           selector:
             text: {}
         hold_max_seconds:
@@ -871,24 +908,53 @@ actions:
       dedup_sec: !input cross_sensor_dedup_seconds
       motion_sensors_list: !input motion_binary_sensors
       det_mode_helper: !input detection_mode_helper
+      person_sched_ent: !input person_schedule_helper
+      motion_sched_ent: !input motion_schedule_helper
+      person_disp_ent: !input person_display_seconds_helper
+      person_hold_ent: !input person_hold_clear_seconds_helper
+      motion_disp_ent: !input motion_display_seconds_helper
+      motion_hold_ent: !input motion_hold_clear_seconds_helper
+      person_sched: >
+        {% set e = person_sched_ent | string | trim %}
+        {% set s = states(e) if (e | length > 0) else 'Always' %}
+        {{ s if s not in ['unknown', 'unavailable', '', 'none'] else 'Always' }}
+      motion_sched: >
+        {% set e = motion_sched_ent | string | trim %}
+        {% set s = states(e) if (e | length > 0) else '' %}
+        {% if s not in ['unknown', 'unavailable', '', 'none'] %}
+          {{ s }}
+        {% elif (det_mode_helper | string | trim | length > 0) %}
+          {{ 'Always' if is_state(det_mode_helper | string | trim, 'Person or Motion') else 'Off' }}
+        {% else %}
+          {{ 'Always' if ((motion_sensors_list | length) > 0) else 'Off' }}
+        {% endif %}
+      allow_person_now: >
+        {% if person_sched == 'Off' %}
+          false
+        {% elif person_sched == 'Night Only' %}
+          {{ is_state('sun.sun', 'below_horizon') }}
+        {% elif person_sched == 'Daytime Only' %}
+          {{ is_state('sun.sun', 'above_horizon') }}
+        {% else %}
+          true
+        {% endif %}
       allow_general_motion: >
-        {{ ((det_mode_helper | string | trim | length > 0)
-            and is_state(det_mode_helper | string | trim, 'Person or Motion'))
-           or ((det_mode_helper | string | trim | length == 0)
-               and ((motion_sensors_list | length) > 0)) }}
+        {% if motion_sched == 'Off' %}
+          false
+        {% elif motion_sched == 'Night Only' %}
+          {{ is_state('sun.sun', 'below_horizon') }}
+        {% elif motion_sched == 'Daytime Only' %}
+          {{ is_state('sun.sun', 'above_horizon') }}
+        {% else %}
+          true
+        {% endif %}
       hold_until_clear_ent: !input hold_until_clear_helper
       hold_clear_secs_ent: !input hold_clear_seconds_helper
       hold_max_cap: !input hold_max_seconds
       hold_active: >
         {{ (hold_until_clear_ent | string | trim | length > 0)
            and is_state(hold_until_clear_ent | string | trim, 'on') }}
-      final_clear_sec: >
-        {% if (hold_clear_secs_ent | string | trim | length > 0) and is_number(states(hold_clear_secs_ent | string | trim)) %}
-          {{ ([([ (states(hold_clear_secs_ent | string | trim) | float(5)) | int(5), 30 ] | min), 2] | max) }}
-        {% else %}
-          5
-        {% endif %}
-      hold_cap_sec: "{{ [hold_max_cap | int(120), final_clear_sec | int(5)] | max }}"
+      hold_cap_sec: "{{ [hold_max_cap | int(120), 30] | max }}"
       presence_ent: !input optional_home_presence_entity
       snooze_ent: !input snooze_helper
       snooze_mins: !input snooze_duration_minutes
@@ -992,36 +1058,73 @@ actions:
                  or (states(presence_ent | string | trim) in ['home', 'on']) }}
           - condition: template
             value_template: >
-              {% if trigger.id in ['binary_motion', 'general_motion'] %}
-                {{ (trigger.id != 'general_motion' or allow_general_motion)
+              {% set has_to = (trigger.to_state is defined) and (trigger.to_state is not none) %}
+              {% if trigger.id == 'general_motion' %}
+                {{ allow_general_motion
+                   and (cooldown_sec | int == 0
+                        or trigger.from_state is none
+                        or (as_timestamp(now()) - as_timestamp(trigger.from_state.last_changed, 0)) >= (cooldown_sec | int)) }}
+              {% elif trigger.id == 'binary_motion' %}
+                {% set bin_is_chime = ('chime' in trigger.entity_id) or ('visitor' in trigger.entity_id) %}
+                {{ (bin_is_chime or allow_person_now)
                    and (cooldown_sec | int == 0
                         or trigger.from_state is none
                         or (as_timestamp(now()) - as_timestamp(trigger.from_state.last_changed, 0)) >= (cooldown_sec | int)) }}
               {% else %}
-                {% set has_to = (trigger.to_state is defined) and (trigger.to_state is not none) %}
                 {% set ev_ts = as_timestamp(trigger.to_state.state, 0) if has_to else 0 %}
                 {% set ev_age = (as_timestamp(now()) - ev_ts) if ev_ts > 0 else 999999 %}
                 {% set state_changed = (trigger.from_state is none) or (has_to and (trigger.to_state.state != trigger.from_state.state)) %}
+                {% set ev_t = trigger.to_state.attributes.event_type | default('', true) if has_to else '' %}
+                {% set all_t = trigger.to_state.attributes.all_event_types | default([], true) if has_to else [] %}
+                {% set ev_is_chime = ('chime' in trigger.entity_id) or (ev_t in ['doorbell_chime', 'ring']) or ('doorbell' in all_t) %}
+                {% set ev_is_person = (not ev_is_chime) and ((ev_t in ['camera_person', 'camera_face']) or ('person' in all_t)) %}
+                {% set ev_is_motion = (not ev_is_chime) and (not ev_is_person) and (ev_t == 'camera_motion') %}
                 {{ has_to
                    and state_changed
                    and (ev_age >= -5) and (ev_age < 30)
                    and (
-                     (trigger.to_state.attributes.event_type is defined
-                      and trigger.to_state.attributes.event_type in (['camera_person', 'camera_face', 'doorbell_chime', 'ring'] + (['camera_motion'] if allow_general_motion else [])))
-                     or ('person' in (trigger.to_state.attributes.all_event_types | default([], true)))
-                     or ('doorbell' in (trigger.to_state.attributes.all_event_types | default([], true)))
-                     or ('chime' in trigger.entity_id)
+                     ev_is_chime
+                     or (ev_is_person and allow_person_now)
+                     or (ev_is_motion and allow_general_motion)
                    ) }}
               {% endif %}
         sequence:
           - variables:
               trig_ent: "{{ trigger.entity_id }}"
               entry: "{{ cam_map.get(trig_ent, {}) }}"
-              selected_cam: "{{ entry.get('camera', fallback_cam) }}"
-              selected_rtsp: "{{ entry.get('rtsp', '') }}"
+              trig_ev_type: "{{ trigger.to_state.attributes.event_type | default('', true) if (trigger.to_state is defined and trigger.to_state is not none) else '' }}"
+              trig_all_ev: "{{ trigger.to_state.attributes.all_event_types | default([], true) if (trigger.to_state is defined and trigger.to_state is not none) else [] }}"
+              is_chime: "{{ ('chime' in trig_ent) or ('visitor' in trig_ent) or (trig_ev_type in ['doorbell_chime', 'ring']) or ('doorbell' in trig_all_ev) }}"
+              is_general_motion_det: "{{ (not is_chime) and ((trigger.id == 'general_motion') or ((trig_ev_type == 'camera_motion') and ('person' not in trig_all_ev))) }}"
+              is_person_det: "{{ (not is_chime) and (not is_general_motion_det) }}"
+              det_sched: "{{ 'Always' if is_chime else (motion_sched if is_general_motion_det else person_sched) }}"
+              use_zoom_lens: >
+                {% set z_rtsp = entry.get('zoom_rtsp', '') %}
+                {% set z_cam = entry.get('zoom_camera', '') %}
+                {% set trk_sw = entry.get('auto_track_switch', '') | string | trim %}
+                {% set trk_ok = (trk_sw | length == 0) or is_state(trk_sw, 'on') %}
+                {{ (not is_general_motion_det) and trk_ok and ((z_rtsp | length > 0) or (z_cam | length > 0)) }}
+              selected_cam: >
+                {% if use_zoom_lens and (entry.get('zoom_camera', '') | length > 0) %}
+                  {{ entry.get('zoom_camera') }}
+                {% elif is_general_motion_det and (entry.get('wide_camera', '') | length > 0) %}
+                  {{ entry.get('wide_camera') }}
+                {% else %}
+                  {{ entry.get('camera', fallback_cam) }}
+                {% endif %}
+              selected_rtsp: >
+                {% if use_zoom_lens and (entry.get('zoom_rtsp', '') | length > 0) %}
+                  {{ entry.get('zoom_rtsp') }}
+                {% elif is_general_motion_det and (entry.get('wide_rtsp', '') | length > 0) %}
+                  {{ entry.get('wide_rtsp') }}
+                {% elif (not use_zoom_lens) and (entry.get('wide_rtsp', '') | length > 0) and (entry.get('auto_track_switch', '') | length > 0) %}
+                  {{ entry.get('wide_rtsp') }}
+                {% else %}
+                  {{ entry.get('rtsp', '') }}
+                {% endif %}
+              selected_phys_group: "{{ entry.get('physical_group', '') }}"
               selected_title: "{{ entry.get('title', state_attr(trig_ent, 'friendly_name') | default('Camera')) }}"
               base_corner: "{{ entry.get('default_corner', 'top_right') }}"
-              is_chime: "{{ ('chime' in trig_ent) or ('visitor' in trig_ent) }}"
               guest_blocked: >
                 {{ (guest_helper | string | trim | length > 0)
                    and is_state(guest_helper, 'on')
@@ -1042,9 +1145,12 @@ actions:
                   {%- set ev_window = [dedup_sec | int, 15] | max -%}
                   {%- for entity, info in cam_map.items() if entity != trig_ent -%}
                     {%- set allowed_ent = (entity not in motion_sensors_list) or allow_general_motion -%}
-                    {%- set same_feed = (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
+                    {%- set same_group = (selected_phys_group | length > 0) and (info.get('physical_group', '') == selected_phys_group) -%}
+                    {%- set same_feed = same_group
+                                        or (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
                                         or (selected_rtsp | length > 0 and info.get('rtsp', '') == selected_rtsp) -%}
-                    {%- if allowed_ent and same_feed -%}
+                    {%- set allow_person_upgrade = is_person_det and (entity in motion_sensors_list) -%}
+                    {%- if allowed_ent and same_feed and (not allow_person_upgrade) -%}
                       {%- set s = states[entity] -%}
                       {%- if s -%}
                         {%- if entity.startswith('event.') -%}
@@ -1068,7 +1174,9 @@ actions:
                 {%- set ns = namespace(ents=[trig_ent]) -%}
                 {%- for entity, info in cam_map.items() if (entity != trig_ent) and (not entity.startswith('event.')) -%}
                   {%- set allowed_ent = (entity not in motion_sensors_list) or allow_general_motion -%}
-                  {%- set same_feed = (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
+                  {%- set same_group = (selected_phys_group | length > 0) and (info.get('physical_group', '') == selected_phys_group) -%}
+                  {%- set same_feed = same_group
+                                      or (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
                                       or (selected_rtsp | length > 0 and info.get('rtsp', '') == selected_rtsp) -%}
                   {%- if allowed_ent and same_feed -%}
                     {%- set ns.ents = ns.ents + [entity] -%}
@@ -1084,8 +1192,10 @@ actions:
                 {%- for entity in (cam_map.keys() | sort) if entity != trig_ent -%}
                   {%- set info = cam_map.get(entity, {}) -%}
                   {%- set allowed_ent = (entity not in motion_sensors_list) or allow_general_motion -%}
-                  {%- set feed_key = info.get('rtsp', '') if (info.get('rtsp', '') | length > 0) else info.get('camera', '') -%}
-                  {%- set same_feed = (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
+                  {%- set feed_key = info.get('physical_group', '') if (info.get('physical_group', '') | length > 0) else (info.get('rtsp', '') if (info.get('rtsp', '') | length > 0) else info.get('camera', '')) -%}
+                  {%- set same_group = (selected_phys_group | length > 0) and (info.get('physical_group', '') == selected_phys_group) -%}
+                  {%- set same_feed = same_group
+                                      or (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
                                       or (selected_rtsp | length > 0 and info.get('rtsp', '') == selected_rtsp) -%}
                   {%- if allowed_ent and (not same_feed) and ((feed_key | length == 0) or (feed_key not in ns.feeds)) -%}
                     {%- set s = states[entity] -%}
@@ -1114,6 +1224,7 @@ actions:
                 {{ ns.items }}
               other_occupied: >
                 {%- set ns = namespace(corners=[]) -%}
+                {%- set self_tokens = ([selected_rtsp, selected_cam, entry.get('wide_rtsp', ''), entry.get('zoom_rtsp', ''), entry.get('wide_camera', ''), entry.get('zoom_camera', '')] | reject('equalto', '') | list) -%}
                 {%- for item in fleet -%}
                   {%- if not awake_only_flag or state_attr(item.sensor, 'display_on') == true -%}
                     {%- set pip_cnt = state_attr(item.sensor, 'active_pip_count') | int(0) -%}
@@ -1121,9 +1232,11 @@ actions:
                     {%- for slot_entry in slots -%}
                       {%- set s_str = slot_entry | string -%}
                       {%- set c_part = s_str.split(':')[0] | trim | lower -%}
-                      {%- set is_self = ((selected_rtsp | length > 0) and (selected_rtsp in s_str))
-                                        or ((selected_cam | length > 0) and (selected_cam in s_str)) -%}
-                      {%- if (not is_self) and (c_part in ['top_right', 'top_left', 'bottom_right', 'bottom_left']) and (c_part not in ns.corners) -%}
+                      {%- set match_ns = namespace(self=false) -%}
+                      {%- for tok in self_tokens if (tok | length > 0) and (tok in s_str) -%}
+                        {%- set match_ns.self = true -%}
+                      {%- endfor -%}
+                      {%- if (not match_ns.self) and (c_part in ['top_right', 'top_left', 'bottom_right', 'bottom_left']) and (c_part not in ns.corners) -%}
                         {%- set ns.corners = ns.corners + [c_part] -%}
                       {%- endif -%}
                     {%- endfor -%}
@@ -1176,13 +1289,16 @@ actions:
                 {% for item in fleet %}
                   {% set occ_ent = room_map.get(item.app_id, '') if room_map is mapping else '' %}
                   {% set occ_ok = (not occupied_only) or (occ_ent | length == 0) or (states(occ_ent) in ['on', 'home', 'occupied']) %}
-                  {% if occ_ok and (item.app_id not in excl) and (not awake_only_flag or state_attr(item.sensor, 'display_on') == true) %}
+                  {% set adb_ent = item.get('adb_media_player', '') %}
+                  {% set idle_ok = (det_sched != 'TV Idle Only') or (adb_ent | length == 0) or (not is_state(adb_ent, 'playing')) %}
+                  {% if occ_ok and idle_ok and (item.app_id not in excl) and (not awake_only_flag or state_attr(item.sensor, 'display_on') == true) %}
                     {% set ns.ids = ns.ids + [item.app_id] %}
                   {% endif %}
                 {% endfor %}
                 {% if include_sabrina %}
                   {% set sab_id = state_attr('sensor.quickbars_sabrinas_google_tv', 'app_id') | default('', true) | string | trim %}
-                  {% if (sab_id | length > 0) and (sab_id not in ns.ids) and (sab_id not in excl) and (not awake_only_flag or state_attr('sensor.quickbars_sabrinas_google_tv', 'display_on') == true) %}
+                  {% set sab_idle_ok = (det_sched != 'TV Idle Only') or (not is_state('media_player.sabrina_s_room_google_tv', 'playing')) %}
+                  {% if sab_idle_ok and (sab_id | length > 0) and (sab_id not in ns.ids) and (sab_id not in excl) and (not awake_only_flag or state_attr('sensor.quickbars_sabrinas_google_tv', 'display_on') == true) %}
                     {% set ns.ids = ns.ids + [sab_id] %}
                   {% endif %}
                 {% endif %}
@@ -1202,7 +1318,31 @@ actions:
                 {% else %}
                   {{ motion_border }}
                 {% endif %}
-              eff_auto_hide: "{{ chime_hide if is_chime else motion_hide }}"
+              eff_auto_hide: >
+                {% if is_chime %}
+                  {{ chime_hide | int(30) }}
+                {% elif is_general_motion_det and (motion_disp_ent | string | trim | length > 0) and is_number(states(motion_disp_ent | string | trim)) %}
+                  {{ ([([ (states(motion_disp_ent | string | trim) | float(10)) | int(10), 120 ] | min), 5] | max) }}
+                {% elif is_person_det and (person_disp_ent | string | trim | length > 0) and is_number(states(person_disp_ent | string | trim)) %}
+                  {{ ([([ (states(person_disp_ent | string | trim) | float(20)) | int(20), 180 ] | min), 5] | max) }}
+                {% else %}
+                  {{ motion_hide | int(20) }}
+                {% endif %}
+              active_hold_clear_ent: >
+                {% if is_general_motion_det and (motion_hold_ent | string | trim | length > 0) and is_number(states(motion_hold_ent | string | trim)) %}
+                  {{ motion_hold_ent | string | trim }}
+                {% elif is_person_det and (person_hold_ent | string | trim | length > 0) and is_number(states(person_hold_ent | string | trim)) %}
+                  {{ person_hold_ent | string | trim }}
+                {% else %}
+                  {{ hold_clear_secs_ent | string | trim }}
+                {% endif %}
+              final_clear_sec: >
+                {% set e = active_hold_clear_ent | string | trim %}
+                {% if (e | length > 0) and is_number(states(e)) %}
+                  {{ ([([ (states(e) | float(5)) | int(5), 30 ] | min), 2] | max) }}
+                {% else %}
+                  5
+                {% endif %}
               open_auto_hide: >
                 {% if hold_active and (not is_chime) and (trigger.id in ['binary_motion', 'general_motion']) %}
                   {{ [final_clear_sec | int + 7, 12] | max }}
@@ -1236,16 +1376,16 @@ actions:
                       quad_grid_cams:
                         - rtsp_url: "rtsp://{{ go2rtc_host }}/front_door"
                           snapshot_entity: "camera.front_door_bell_fluent"
-                          title: "Front Door"
-                        - rtsp_url: "rtsp://{{ go2rtc_host }}/porch_left"
-                          snapshot_entity: "camera.porch_fluent_lens_0"
-                          title: "Porch Left"
-                        - rtsp_url: "rtsp://{{ go2rtc_host }}/grill_corner_left"
-                          snapshot_entity: "camera.backyard_grill_corner_fluent_lens_0"
-                          title: "Grill Left"
-                        - rtsp_url: "rtsp://{{ go2rtc_host }}/grill_corner_right"
+                          title: "Front Door Bell"
+                        - rtsp_url: "rtsp://{{ go2rtc_host }}/porch_zoom_hd"
+                          snapshot_entity: "camera.porch_fluent_lens_1"
+                          title: "Porch Zoom"
+                        - rtsp_url: "rtsp://{{ go2rtc_host }}/grill_zoom_hd"
                           snapshot_entity: "camera.backyard_grill_corner_fluent_lens_1"
-                          title: "Grill Right"
+                          title: "Grill Zoom"
+                        - rtsp_url: "rtsp://{{ go2rtc_host }}/nest_backyard"
+                          snapshot_entity: "camera.backyard"
+                          title: "Backyard Nest"
                   - if:
                       - condition: template
                         value_template: "{{ quad_grid_targets | length > 0 }}"
@@ -1623,8 +1763,9 @@ actions:
                             continue_on_timeout: true
                           - variables:
                               live_final_clear: >
-                                {% if (hold_clear_secs_ent | string | trim | length > 0) and is_number(states(hold_clear_secs_ent | string | trim)) %}
-                                  {{ ([([ (states(hold_clear_secs_ent | string | trim) | float(5)) | int(5), 30 ] | min), 2] | max) }}
+                                {% set e = active_hold_clear_ent | string | trim %}
+                                {% if (e | length > 0) and is_number(states(e)) %}
+                                  {{ ([([ (states(e) | float(5)) | int(5), 30 ] | min), 2] | max) }}
                                 {% else %}
                                   {{ final_clear_sec | int(5) }}
                                 {% endif %}

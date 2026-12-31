@@ -21,7 +21,7 @@ import (
 	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/streamwarm"
 )
 
-const daemonVersion = "1.9.5"
+const daemonVersion = "2.0.0"
 
 type options struct {
 	ListenAddr    string               `json:"listen_addr"`
@@ -322,6 +322,28 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, warmer *streamwarm.Warm
 		writeJSON(w, http.StatusOK, map[string]any{"ok": allOK(res), "results": res})
 	})
 
+	mux.HandleFunc("/api/v1/optimize-ram", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Target string `json:"target"`
+		}
+		if err := decodeBodyOrQuery(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json: " + err.Error()})
+			return
+		}
+		if body.Target == "" {
+			body.Target = r.URL.Query().Get("target")
+		}
+		if body.Target == "" {
+			body.Target = "all"
+		}
+		res, err := mgr.OptimizeRAM(r.Context(), body.Target)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": allOK(res), "results": res})
+	})
+
 	mux.HandleFunc("/api/v1/rollout", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "use POST"})
@@ -409,7 +431,7 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, warmer *streamwarm.Warm
 		_, _ = w.Write(jpg)
 	})
 
-	mux.HandleFunc("/api/v1/webrtc", func(w http.ResponseWriter, r *http.Request) {
+	handleWHEP := func(w http.ResponseWriter, r *http.Request, src string) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
@@ -425,7 +447,7 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, warmer *streamwarm.Warm
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "stream warmer disabled"})
 			return
 		}
-		src := strings.TrimSpace(r.URL.Query().Get("src"))
+		src = strings.TrimSpace(src)
 		if !streamwarm.IsValidStreamName(src) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid or missing src query param"})
 			return
@@ -443,6 +465,15 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, warmer *streamwarm.Warm
 		w.Header().Set("Content-Type", respCT)
 		w.WriteHeader(statusCode)
 		_, _ = w.Write(respBody)
+	}
+
+	mux.HandleFunc("/api/v1/webrtc", func(w http.ResponseWriter, r *http.Request) {
+		handleWHEP(w, r, r.URL.Query().Get("src"))
+	})
+
+	mux.HandleFunc("/api/v1/whep/", func(w http.ResponseWriter, r *http.Request) {
+		src := strings.TrimPrefix(r.URL.Path, "/api/v1/whep/")
+		handleWHEP(w, r, src)
 	})
 
 	mux.HandleFunc("/api/v1/prewarm", func(w http.ResponseWriter, r *http.Request) {

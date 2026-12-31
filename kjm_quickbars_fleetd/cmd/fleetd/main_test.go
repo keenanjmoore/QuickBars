@@ -74,4 +74,18 @@ func TestHealthzAndStatusEndpoints(t *testing.T) {
 	if recBadWebrtc.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 on invalid stream webrtc query, got %d", recBadWebrtc.Code)
 	}
+
+	reqBadWhep := httptest.NewRequest(http.MethodPost, "/api/v1/whep/exec:id", strings.NewReader("v=0"))
+	recBadWhep := httptest.NewRecorder()
+	h.ServeHTTP(recBadWhep, reqBadWhep)
+	if recBadWhep.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid stream whep path, got %d", recBadWhep.Code)
+	}
+
+	reqBadOpt := httptest.NewRequest(http.MethodPost, "/api/v1/optimize-ram?target=unknown_tv", nil)
+	recBadOpt := httptest.NewRecorder()
+	h.ServeHTTP(recBadOpt, reqBadOpt)
+	if recBadOpt.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on unknown optimize-ram target, got %d", recBadOpt.Code)
+	}
 }

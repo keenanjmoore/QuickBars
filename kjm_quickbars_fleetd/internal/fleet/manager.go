@@ -585,6 +585,9 @@ func (m *Manager) rebindDevice(ctx context.Context, dev DeviceConfig, force bool
 		res.Status = "deferred_plex"
 		m.recordAction(dev.ID, "rebind deferred on-device: plex active")
 	default:
+		if strings.EqualFold(dev.DeviceType, "shield") {
+			_, _, _ = m.runADB(ctx, dev, BuildShieldRamOptimizeCmd(), false)
+		}
 		m.mu.Lock()
 		m.pendingRebind[dev.ID] = false
 		m.lastRebindAt[dev.ID] = time.Now()
@@ -594,6 +597,41 @@ func (m *Manager) rebindDevice(ctx context.Context, dev DeviceConfig, force bool
 		m.recordAction(dev.ID, "rebound via "+transport)
 	}
 	return res
+}
+
+// OptimizeRAM applies persistent single-app background process limits on NVIDIA SHIELD devices
+// (`always_finish_activities 0`, `activity_manager_constants max_cached_processes=1`) safely over ADB.
+func (m *Manager) OptimizeRAM(ctx context.Context, target string) ([]ActionResult, error) {
+	devs, err := m.ResolveDevices(target)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]ActionResult, 0, len(devs))
+	cmd := BuildShieldRamOptimizeCmd()
+	for _, dev := range devs {
+		res := ActionResult{DeviceID: dev.ID, Host: dev.Host}
+		if !strings.EqualFold(dev.DeviceType, "shield") {
+			res.OK = true
+			res.Transport = "skipped"
+			res.Status = "skipped_non_shield"
+			results = append(results, res)
+			continue
+		}
+		out, transport, err := m.runADB(ctx, dev, cmd, false)
+		res.Transport = transport
+		res.Output = out
+		if err != nil {
+			res.Error = err.Error()
+			res.Status = "adb_error"
+			m.recordAction(dev.ID, "optimize_ram error: "+err.Error())
+		} else {
+			res.OK = true
+			res.Status = "ram_optimized"
+			m.recordAction(dev.ID, "optimize_ram via "+transport)
+		}
+		results = append(results, res)
+	}
+	return results, nil
 }
 
 // Locate triggers or silences Shield Remote Locator on matching device(s).
@@ -1201,6 +1239,12 @@ func BuildLocatorCmd(deviceType, mode, mac string) string {
 		return `am broadcast -a com.nvidia.action.LOCATE_ACCESSORIES_STOP -n com.nvidia.blakepairing/.receivers.LocatorReceiver`
 	}
 	return `am start -n com.nvidia.remotelocator/.ShieldRemoteLocatorActivity`
+}
+
+// BuildShieldRamOptimizeCmd configures NVIDIA SHIELD Android TV to keep at most 1 cached
+// background app (preserving active Plex/YouTube without holding stale background apps in RAM).
+func BuildShieldRamOptimizeCmd() string {
+	return `settings put global always_finish_activities 0; settings put global activity_manager_constants max_cached_processes=1; echo RAM_OPT_OK`
 }
 
 // BuildLocatorStatusCmd reports Shield Locator install & accessibility state.

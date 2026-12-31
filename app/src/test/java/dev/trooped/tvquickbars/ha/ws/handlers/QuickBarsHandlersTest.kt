@@ -162,6 +162,7 @@ class QuickBarsHandlersTest {
         assertTrue(AppUpdateManager.compareSemVer("v1.9.7", "1.9.6") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.8", "1.9.7") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.9", "1.9.8") > 0)
+        assertTrue(AppUpdateManager.compareSemVer("v2.0.0", "1.9.9") > 0)
         assertEquals(0, AppUpdateManager.compareSemVer("v1.8.0", "1.8.0"))
         assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
         assertEquals("1.8.7", AppUpdateManager.getVersionName(43))
@@ -175,6 +176,38 @@ class QuickBarsHandlersTest {
         assertEquals("1.9.7", AppUpdateManager.getVersionName(51))
         assertEquals("1.9.8", AppUpdateManager.getVersionName(52))
         assertEquals("1.9.9", AppUpdateManager.getVersionName(53))
+        assertEquals("2.0.0", AppUpdateManager.getVersionName(54))
+    }
+
+    @Test
+    fun parse_negotiated_video_codec_and_snapshot_trim_work() {
+        val h265Answer = """
+            v=0
+            o=- 1 1 IN IP4 0.0.0.0
+            s=-
+            t=0 0
+            m=video 9 UDP/TLS/RTP/SAVPF 96 97
+            a=rtpmap:96 H265/90000
+            a=rtpmap:97 rtx/90000
+        """.trimIndent()
+        assertEquals("webrtc:h265", dev.trooped.tvquickbars.camera.parseNegotiatedVideoCodecFromSdp(h265Answer))
+
+        val h264Answer = """
+            v=0
+            m=video 9 UDP/TLS/RTP/SAVPF 102
+            a=rtpmap:102 H264/90000
+        """.trimIndent()
+        assertEquals("webrtc:h264", dev.trooped.tvquickbars.camera.parseNegotiatedVideoCodecFromSdp(h264Answer))
+        assertEquals("webrtc:h264", dev.trooped.tvquickbars.camera.parseNegotiatedVideoCodecFromSdp(null))
+
+        assertTrue(dev.trooped.tvquickbars.camera.preferH265ForUrl("http://192.168.1.146:8788/api/v1/webrtc?src=porch_zoom_hd"))
+        assertFalse(dev.trooped.tvquickbars.camera.preferH265ForUrl("http://192.168.1.146:8788/api/v1/webrtc?src=front_door"))
+
+        CameraPipController.clearPrefetchedSnapshots()
+        CameraPipController.putPrefetchedSnapshot("http://192.168.1.146:8788/api/v1/frame/porch_zoom_hd", byteArrayOf(1, 2, 3))
+        assertEquals(1, CameraPipController.prefetchedSnapshotCount())
+        assertEquals(1, CameraPipController.clearPrefetchedSnapshots())
+        assertEquals(0, CameraPipController.prefetchedSnapshotCount())
     }
 
     @Test
