@@ -47,11 +47,22 @@ func TestValidationAndMappingHelpers(t *testing.T) {
 	if got := NestStreamForStateChange("binary_sensor.garage_person_occupancy", "off", "on"); got != "" {
 		t.Fatalf("expected off transition to ignore, got %q", got)
 	}
-	if got := NestStreamForStateChange("event.front_door_front_door_camera_chime", "2026-12-28T14:00:00", "2026-12-28T13:00:00"); got != "nest_front_door_raw" {
+	freshNew := time.Now().UTC().Format(time.RFC3339)
+	freshOld := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
+	if got := NestStreamForStateChange("event.front_door_front_door_camera_chime", freshNew, freshOld); got != "nest_front_door_raw" {
 		t.Fatalf("unexpected front door event mapping: %q", got)
 	}
-	if got := NestStreamForStateChange("event.backyard_motion", "2026-12-28T14:00:00", "2026-12-28T13:00:00"); got != "nest_backyard_raw" {
+	if got := NestStreamForStateChange("event.backyard_motion", freshNew, freshOld); got != "nest_backyard_raw" {
 		t.Fatalf("unexpected backyard event mapping: %q", got)
+	}
+	if got := NestStreamForStateChange("event.backyard_motion", "2026-10-01T14:33:42.905+00:00", freshOld); got != "" {
+		t.Fatalf("expected stale event timestamp to be ignored, got %q", got)
+	}
+	if got := NestStreamForStateChange("event.backyard_motion", freshNew, freshNew); got != "" {
+		t.Fatalf("expected unchanged event timestamp to be ignored, got %q", got)
+	}
+	if got := NestStreamForStateChangeAt("event.garage_motion", "2026-12-28T14:00:00", "2026-12-28T13:00:00", time.Date(2026, 12, 28, 14, 0, 15, 0, time.UTC)); got != "nest_garage_raw" {
+		t.Fatalf("expected naive UTC ISO timestamp within 30s to match, got %q", got)
 	}
 	if got := NestStreamForStateChange("binary_sensor.grill_corner_left_person_occupancy", "on", "off"); got != "" {
 		t.Fatalf("expected Reolink entity not to map to Nest, got %q", got)

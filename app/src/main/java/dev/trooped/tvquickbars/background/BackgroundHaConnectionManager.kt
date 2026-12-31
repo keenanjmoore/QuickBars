@@ -376,6 +376,8 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
             put("display_on", displayOn)
             put("active_pip_count", activePips.size)
             put("active_cameras", activeArr)
+            put("active_slots", JSONArray(HAStateStore.activePipSlots.value))
+            put("codecs", JSONObject(HAStateStore.activePipCodecs.value))
             put("a11y_bound", QuickBarService.serviceInstance != null)
             put("foreground_app", HAStateStore.foregroundApp.value ?: "")
             put("uptime_sec", SystemClock.elapsedRealtime() / 1000L)

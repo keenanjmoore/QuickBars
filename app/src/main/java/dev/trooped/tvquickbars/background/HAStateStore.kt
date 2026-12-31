@@ -29,6 +29,16 @@ object HAStateStore {
 
     private val pipIdsByHost = ConcurrentHashMap<String, List<String>>()
 
+    private val _activePipSlots = MutableStateFlow<List<String>>(emptyList())
+    val activePipSlots: StateFlow<List<String>> = _activePipSlots
+
+    private val pipSlotsByHost = ConcurrentHashMap<String, List<String>>()
+
+    private val _activePipCodecs = MutableStateFlow<Map<String, String>>(emptyMap())
+    val activePipCodecs: StateFlow<Map<String, String>> = _activePipCodecs
+
+    private val pipCodecsByHost = ConcurrentHashMap<String, Map<String, String>>()
+
     private val _foregroundApp = MutableStateFlow<String?>(null)
     val foregroundApp: StateFlow<String?> = _foregroundApp
 
@@ -70,6 +80,18 @@ object HAStateStore {
     fun setActivePipIds(ids: List<String>, hostKey: String = "service") {
         pipIdsByHost[hostKey] = ids
         _activePipIds.value = pipIdsByHost.values.flatten().distinct()
+    }
+
+    fun setActivePipSlots(slots: List<String>, hostKey: String = "service") {
+        pipSlotsByHost[hostKey] = slots
+        _activePipSlots.value = pipSlotsByHost.values.flatten().distinct()
+    }
+
+    fun setActivePipCodecs(codecs: Map<String, String>, hostKey: String = "service") {
+        pipCodecsByHost[hostKey] = codecs
+        val merged = LinkedHashMap<String, String>()
+        pipCodecsByHost.values.forEach { merged.putAll(it) }
+        _activePipCodecs.value = merged
     }
 
     fun setCategories(list: List<CategoryItem>) {

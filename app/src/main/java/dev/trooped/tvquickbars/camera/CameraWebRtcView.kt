@@ -296,8 +296,10 @@ internal fun CameraWebRtcView(
     val textureView = remember(webrtcUrl) { WebRtcTextureView(context) }
     val attachedVideoTrack = remember(webrtcUrl) { mutableStateOf<VideoTrack?>(null) }
     val fallbackTriggered = remember(webrtcUrl) { AtomicBoolean(false) }
+    val disposed = remember(webrtcUrl, config.muteAudio) { AtomicBoolean(false) }
 
     fun triggerFallback(immediateMjpeg: Boolean, reason: String) {
+        if (disposed.get()) return
         if (fallbackTriggered.compareAndSet(false, true)) {
             Log.w(tag, "FALLBACK url=$webrtcUrl immediateMjpeg=$immediateMjpeg reason=$reason")
             latestOnError(reason)
@@ -411,6 +413,7 @@ internal fun CameraWebRtcView(
                 override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
 
                 override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+                    if (disposed.get()) return
                     if (newState == PeerConnection.IceConnectionState.FAILED) {
                         triggerFallback(immediateMjpeg = false, reason = "ICE_FAILED")
                     } else if (newState == PeerConnection.IceConnectionState.CLOSED && !isFirstFrameRendered) {
@@ -526,6 +529,7 @@ internal fun CameraWebRtcView(
 
     DisposableEffect(webrtcUrl, config.muteAudio) {
         onDispose {
+            disposed.set(true)
             val vt = attachedVideoTrack.value
             attachedVideoTrack.value = null
             if (vt != null) {

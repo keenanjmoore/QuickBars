@@ -213,14 +213,23 @@ var nestPrewarmEntities = map[string]string{
 
 // NestStreamForStateChange inspects a Home Assistant state transition against an exact allowlist
 // of camera/Nest entities (ignoring ZHA PIR room sensors) and returns the matching `nest_*_raw`
-// stream to pre-warm on motion/chime events, or "" if unrelated.
+// stream to pre-warm on fresh motion/chime events, or "" if stale/unrelated.
 func NestStreamForStateChange(entityID, newState, oldState string) string {
+	return NestStreamForStateChangeAt(entityID, newState, oldState, time.Now())
+}
+
+// NestStreamForStateChangeAt inspects a Home Assistant state transition at now against an exact
+// allowlist of camera/Nest entities and returns the matching `nest_*_raw` stream, rejecting stale
+// or restored historical `event.*` timestamps older than 30 seconds.
+func NestStreamForStateChangeAt(entityID, newState, oldState string, now time.Time) string {
 	id := strings.ToLower(strings.TrimSpace(entityID))
 	if id == "" {
 		return ""
 	}
-	ns := strings.ToLower(strings.TrimSpace(newState))
-	os := strings.ToLower(strings.TrimSpace(oldState))
+	rawNew := strings.TrimSpace(newState)
+	rawOld := strings.TrimSpace(oldState)
+	ns := strings.ToLower(rawNew)
+	os := strings.ToLower(rawOld)
 
 	switch {
 	case strings.HasPrefix(id, "binary_sensor."), strings.HasPrefix(id, "switch."):
@@ -228,7 +237,15 @@ func NestStreamForStateChange(entityID, newState, oldState string) string {
 			return ""
 		}
 	case strings.HasPrefix(id, "event."):
-		if ns == "" || ns == "unavailable" || ns == "unknown" || os == "" || os == "unavailable" || ns == os {
+		if ns == "" || ns == "unavailable" || ns == "unknown" || os == "" || os == "unavailable" || rawNew == rawOld {
+			return ""
+		}
+		ts, ok := parseEventTimestamp(rawNew)
+		if !ok {
+			return ""
+		}
+		age := now.Sub(ts)
+		if age < -10*time.Second || age > 30*time.Second {
 			return ""
 		}
 	default:
@@ -236,6 +253,24 @@ func NestStreamForStateChange(entityID, newState, oldState string) string {
 	}
 
 	return nestPrewarmEntities[id]
+}
+
+func parseEventTimestamp(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if ts, err := time.Parse(layout, s); err == nil {
+			return ts, true
+		}
+	}
+	for _, layout := range []string{"2006-01-02T15:04:05.999999999", "2006-01-02T15:04:05"} {
+		if ts, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+			return ts, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // Prewarm explicitly activates or extends an RTSP warmer session for stream (clearing any failure cooldown).

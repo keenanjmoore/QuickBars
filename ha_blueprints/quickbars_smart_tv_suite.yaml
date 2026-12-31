@@ -936,14 +936,20 @@ actions:
                    or trigger.from_state is none
                    or (as_timestamp(now()) - as_timestamp(trigger.from_state.last_changed, 0)) >= (cooldown_sec | int) }}
               {% else %}
-                {{ (trigger.to_state is defined
-                    and (
-                      (trigger.to_state.attributes.event_type is defined
-                       and trigger.to_state.attributes.event_type in ['camera_person', 'camera_face', 'doorbell_chime', 'ring'])
-                      or ('person' in (trigger.to_state.attributes.all_event_types | default([], true)))
-                      or ('doorbell' in (trigger.to_state.attributes.all_event_types | default([], true)))
-                    ))
-                   or ('chime' in trigger.entity_id) }}
+                {% set has_to = (trigger.to_state is defined) and (trigger.to_state is not none) %}
+                {% set ev_ts = as_timestamp(trigger.to_state.state, 0) if has_to else 0 %}
+                {% set ev_age = (as_timestamp(now()) - ev_ts) if ev_ts > 0 else 999999 %}
+                {% set state_changed = (trigger.from_state is none) or (has_to and (trigger.to_state.state != trigger.from_state.state)) %}
+                {{ has_to
+                   and state_changed
+                   and (ev_age >= -5) and (ev_age < 30)
+                   and (
+                     (trigger.to_state.attributes.event_type is defined
+                      and trigger.to_state.attributes.event_type in ['camera_person', 'camera_face', 'doorbell_chime', 'ring'])
+                     or ('person' in (trigger.to_state.attributes.all_event_types | default([], true)))
+                     or ('doorbell' in (trigger.to_state.attributes.all_event_types | default([], true)))
+                     or ('chime' in trigger.entity_id)
+                   ) }}
               {% endif %}
         sequence:
           - variables:
@@ -998,29 +1004,45 @@ actions:
               multi_mode: "{{ states(multi_mode_helper) | default('Separate Corners', true) }}"
               allow_multi_flag: "{{ multi_mode != 'Single Corner Replace' }}"
               other_active_entries: >
-                {%- set ns = namespace(items=[]) -%}
-                {%- for entity, info in cam_map.items() if entity != trig_ent -%}
+                {%- set ns = namespace(items=[], feeds=[]) -%}
+                {%- set now_ts = as_timestamp(now()) -%}
+                {%- set ev_active_win = [motion_hide | int(20), 15] | max -%}
+                {%- for entity in (cam_map.keys() | sort) if entity != trig_ent -%}
+                  {%- set info = cam_map.get(entity, {}) -%}
+                  {%- set feed_key = info.get('rtsp', '') if (info.get('rtsp', '') | length > 0) else info.get('camera', '') -%}
                   {%- set same_feed = (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
                                       or (selected_rtsp | length > 0 and info.get('rtsp', '') == selected_rtsp) -%}
-                  {%- if not same_feed -%}
+                  {%- if (not same_feed) and ((feed_key | length == 0) or (feed_key not in ns.feeds)) -%}
                     {%- set s = states[entity] -%}
-                    {%- if s and (s.state == 'on') -%}
-                      {%- set ns.items = ns.items + [info] -%}
+                    {%- if s -%}
+                      {%- if entity.startswith('event.') -%}
+                        {%- set ev_ts = as_timestamp(s.state, 0) -%}
+                        {%- set ev_t = s.attributes.get('event_type', '') -%}
+                        {%- set all_t = s.attributes.get('all_event_types', []) or [] -%}
+                        {%- set relevant_ev = (ev_t in ['camera_person', 'camera_face', 'doorbell_chime', 'ring'])
+                                              or ('person' in all_t) or ('doorbell' in all_t) or ('chime' in entity) -%}
+                        {%- set age = (now_ts - ev_ts) if ev_ts > 0 else 999999 -%}
+                        {%- if relevant_ev and (age >= -2) and (age < ev_active_win) and ((age >= 2.0) or (entity < trig_ent)) -%}
+                          {%- set ns.items = ns.items + [info] -%}
+                          {%- if feed_key | length > 0 -%}{%- set ns.feeds = ns.feeds + [feed_key] -%}{%- endif -%}
+                        {%- endif -%}
+                      {%- elif s.state == 'on' -%}
+                        {%- set age = now_ts - as_timestamp(s.last_changed, 0) -%}
+                        {%- if (age >= 2.0) or (entity < trig_ent) -%}
+                          {%- set ns.items = ns.items + [info] -%}
+                          {%- if feed_key | length > 0 -%}{%- set ns.feeds = ns.feeds + [feed_key] -%}{%- endif -%}
+                        {%- endif -%}
+                      {%- endif -%}
                     {%- endif -%}
                   {%- endif -%}
                 {%- endfor -%}
                 {{ ns.items }}
               other_occupied: >
                 {%- set ns = namespace(corners=[]) -%}
-                {%- for info in other_active_entries -%}
-                  {%- set c = info.get('default_corner', 'top_right') -%}
-                  {%- if c not in ns.corners -%}
-                    {%- set ns.corners = ns.corners + [c] -%}
-                  {%- endif -%}
-                {%- endfor -%}
                 {%- for item in fleet -%}
                   {%- if not awake_only_flag or state_attr(item.sensor, 'display_on') == true -%}
-                    {%- set slots = state_attr(item.sensor, 'active_slots') or [] -%}
+                    {%- set pip_cnt = state_attr(item.sensor, 'active_pip_count') | int(0) -%}
+                    {%- set slots = (state_attr(item.sensor, 'active_slots') or []) if pip_cnt > 0 else [] -%}
                     {%- for slot_entry in slots -%}
                       {%- set s_str = slot_entry | string -%}
                       {%- set c_part = s_str.split(':')[0] | trim | lower -%}
@@ -1030,6 +1052,20 @@ actions:
                         {%- set ns.corners = ns.corners + [c_part] -%}
                       {%- endif -%}
                     {%- endfor -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {%- for info in other_active_entries -%}
+                  {%- set pref = info.get('default_corner', 'top_right') -%}
+                  {%- if pref not in ns.corners -%}
+                    {%- set ns.corners = ns.corners + [pref] -%}
+                  {%- else -%}
+                    {%- set cns = namespace(picked='') -%}
+                    {%- for alt in ['top_right', 'top_left', 'bottom_right', 'bottom_left'] if (alt not in ns.corners) and (cns.picked == '') -%}
+                      {%- set cns.picked = alt -%}
+                    {%- endfor -%}
+                    {%- if cns.picked != '' -%}
+                      {%- set ns.corners = ns.corners + [cns.picked] -%}
+                    {%- endif -%}
                   {%- endif -%}
                 {%- endfor -%}
                 {{ ns.corners }}

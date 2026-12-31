@@ -94,7 +94,7 @@ class CameraPipController(
     private val activeOverlays = LinkedHashMap<String, ActivePipInstance>()
     private val activeCodecsBySlot = ConcurrentHashMap<String, String>()
     private val recentErrors = ArrayDeque<String>(6)
-    @Volatile private var lastPublishedActiveIds: List<String>? = null
+    @Volatile private var lastPublishedActiveSlots: List<String>? = null
     private var showToastOnToggle: Boolean = true
 
     fun hasActivePips(): Boolean = activeOverlays.isNotEmpty()
@@ -753,7 +753,10 @@ class CameraPipController(
                                             }
                                         },
                                         onCodecActive = { codec ->
-                                            if (!codec.isNullOrBlank()) activeCodecsBySlot[slotKey] = codec
+                                            if (!codec.isNullOrBlank()) {
+                                                activeCodecsBySlot[slotKey] = codec
+                                                HAStateStore.setActivePipCodecs(HashMap(activeCodecsBySlot), hostKey)
+                                            }
                                         },
                                         onSnapshotReady = {
                                             handleSnapshotReady(slotKey)
@@ -1002,10 +1005,14 @@ class CameraPipController(
 
     private fun syncActiveTelemetry() {
         val activeIds = activeOverlays.values.map { it.spec.entityId }
+        val activeSlots = activeOverlays.map { (slot, inst) -> "$slot:${inst.spec.entityId}" }
+        val codecsSnap = HashMap(activeCodecsBySlot)
         BackgroundHaConnectionManager.updateWifiLockForPips(context, activeOverlays.isNotEmpty())
-        if (activeIds == lastPublishedActiveIds) return
-        lastPublishedActiveIds = activeIds
         HAStateStore.setActivePipIds(activeIds, hostKey)
+        HAStateStore.setActivePipSlots(activeSlots, hostKey)
+        HAStateStore.setActivePipCodecs(codecsSnap, hostKey)
+        if (activeSlots == lastPublishedActiveSlots) return
+        lastPublishedActiveSlots = activeSlots
         BackgroundHaConnectionManager.publishTelemetryNow(context, trigger = "pip_change")
     }
 
