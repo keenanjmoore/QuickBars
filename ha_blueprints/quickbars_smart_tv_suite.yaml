@@ -1,7 +1,7 @@
 blueprint:
-  name: "kjm Quickbars Smart TV Camera & Alert Suite (v2.0.4)"
+  name: "kjm Quickbars Smart TV Camera & Alert Suite (v2.0.5)"
   description: >
-    All-in-one kjm Quickbars v2.0.4 Smart TV automation blueprint unifying motion & doorbell camera
+    All-in-one kjm Quickbars v2.0.5 Smart TV automation blueprint unifying motion & doorbell camera
     H.265/H.264 WebRTC/RTSP/HA-proxy PiP pop-ups, auto-track telephoto zoom vs wide lens selection per detection type,
     automatic H.264 stream selection for pre-v2.0.1 legacy TVs, separate Person vs Motion schedule ("when")
     and display/post-stop durations, Hold-Until-Clear countdown extension, snapshot-first frame preloading,
@@ -1109,6 +1109,12 @@ actions:
                 {% else %}
                   {{ entry.get('camera', fallback_cam) }}
                 {% endif %}
+              wide_snap_cam: >
+                {% if entry.get('wide_camera', '') | length > 0 %}
+                  {{ entry.get('wide_camera') }}
+                {% else %}
+                  {{ selected_cam }}
+                {% endif %}
               selected_rtsp: >
                 {% if (use_zoom_lens | bool) and (entry.get('zoom_rtsp', '') | length > 0) %}
                   {{ entry.get('zoom_rtsp') }}
@@ -1142,7 +1148,7 @@ actions:
                 {% set has_snooze = (not (is_chime | bool)) and (snooze_ent | string | trim | length > 0) %}
                 {% set raw_s = states(snooze_ent) if has_snooze else '' %}
                 {% set smap = (raw_s | from_json({})) if raw_s not in ['unknown', 'unavailable', '', 'none'] else {} %}
-                {{ has_snooze and (((smap.get(selected_cam, 0) | float(0)) > now().timestamp()) or ((smap.get(selected_rtsp, 0) | float(0)) > now().timestamp())) }}
+                {{ has_snooze and (((smap.get(selected_cam, 0) | float(0)) > now().timestamp()) or ((smap.get(wide_snap_cam, 0) | float(0)) > now().timestamp()) or ((smap.get(selected_rtsp, 0) | float(0)) > now().timestamp())) }}
               duplicate_physical_recent: >
                 {%- set ns = namespace(dup=false) -%}
                 {%- if (dedup_sec | int) > 0 -%}
@@ -1381,7 +1387,7 @@ actions:
                 {% endif %}
               eff_mute: "{{ (not chime_unmute) if is_chime else mute_motion }}"
               eff_prio: "{{ chime_prio if is_chime else motion_prio }}"
-              eff_snap: "{{ selected_cam if (use_snapshot_first and (selected_cam | length > 0)) else '' }}"
+              eff_snap: "{{ wide_snap_cam if (use_snapshot_first and (wide_snap_cam | length > 0)) else '' }}"
               eff_speak: "{{ speak_txt if (is_chime and (speak_txt | string | trim | length > 0)) else '' }}"
               will_open_pip: "{{ (selected_rtsp | length > 0) or (selected_cam | length > 0) or use_auto_quad or use_split_dock }}"
               pip_cid: "qb_pip_{{ trig_ent.split('.')[-1] }}_{{ now().timestamp() | int }}"
@@ -1408,10 +1414,10 @@ actions:
                           snapshot_entity: "camera.front_door_bell_fluent"
                           title: "Front Door Bell"
                         - rtsp_url: "rtsp://{{ go2rtc_host }}/porch_zoom_hd"
-                          snapshot_entity: "camera.porch_fluent_lens_1"
+                          snapshot_entity: "camera.porch_fluent_lens_0"
                           title: "Porch Zoom"
                         - rtsp_url: "rtsp://{{ go2rtc_host }}/grill_zoom_hd"
-                          snapshot_entity: "camera.backyard_grill_corner_fluent_lens_1"
+                          snapshot_entity: "camera.backyard_grill_corner_fluent_lens_0"
                           title: "Grill Zoom"
                         - rtsp_url: "rtsp://{{ go2rtc_host }}/nest_backyard"
                           snapshot_entity: "camera.backyard"
@@ -1505,14 +1511,15 @@ actions:
                       dock_cams: >
                         {% set o_rtsp = first_other.get('rtsp', '') %}
                         {% set o_cam = first_other.get('camera', '') %}
+                        {% set o_snap = first_other.get('wide_camera') if (first_other.get('wide_camera', '') | length > 0) else o_cam %}
                         {% set o_title = first_other.get('title', 'Camera 1') %}
-                        {% set item1 = {'title': o_title, 'snapshot_entity': o_cam} %}
+                        {% set item1 = {'title': o_title, 'snapshot_entity': o_snap} %}
                         {% if o_rtsp | length > 0 %}
                           {% set item1 = dict(item1, rtsp_url='rtsp://' ~ go2rtc_host ~ '/' ~ o_rtsp) %}
                         {% elif o_cam | length > 0 %}
                           {% set item1 = dict(item1, camera_entity=o_cam) %}
                         {% endif %}
-                        {% set item2 = {'title': selected_title, 'snapshot_entity': selected_cam} %}
+                        {% set item2 = {'title': selected_title, 'snapshot_entity': wide_snap_cam} %}
                         {% if selected_rtsp | length > 0 %}
                           {% set item2 = dict(item2, rtsp_url='rtsp://' ~ go2rtc_host ~ '/' ~ selected_rtsp) %}
                         {% elif selected_cam | length > 0 %}
@@ -1522,14 +1529,15 @@ actions:
                       dock_cams_h264: >
                         {% set o_rtsp = h264_stream_map.get(first_other.get('rtsp', ''), first_other.get('rtsp', '')) %}
                         {% set o_cam = first_other.get('camera', '') %}
+                        {% set o_snap = first_other.get('wide_camera') if (first_other.get('wide_camera', '') | length > 0) else o_cam %}
                         {% set o_title = first_other.get('title', 'Camera 1') %}
-                        {% set item1 = {'title': o_title, 'snapshot_entity': o_cam} %}
+                        {% set item1 = {'title': o_title, 'snapshot_entity': o_snap} %}
                         {% if o_rtsp | length > 0 %}
                           {% set item1 = dict(item1, rtsp_url='rtsp://' ~ go2rtc_host ~ '/' ~ o_rtsp) %}
                         {% elif o_cam | length > 0 %}
                           {% set item1 = dict(item1, camera_entity=o_cam) %}
                         {% endif %}
-                        {% set item2 = {'title': selected_title, 'snapshot_entity': selected_cam} %}
+                        {% set item2 = {'title': selected_title, 'snapshot_entity': wide_snap_cam} %}
                         {% if selected_rtsp_h264 | length > 0 %}
                           {% set item2 = dict(item2, rtsp_url='rtsp://' ~ go2rtc_host ~ '/' ~ selected_rtsp_h264) %}
                         {% elif selected_cam | length > 0 %}
@@ -1805,7 +1813,7 @@ actions:
                     target_ids: "{{ target_app_ids }}"
                     title: "{{ selected_title }}"
                     message: "Activity detected"
-                    image_url: "/api/camera_proxy/{{ selected_cam }}"
+                    image_url: "/api/camera_proxy/{{ wide_snap_cam }}"
                     mdi_icon: "{{ 'mdi:doorbell-video' if is_chime else 'mdi:cctv' }}"
                     color: "{{ notify_bg }}"
                     duration: "{{ notify_dur | int }}"

@@ -431,7 +431,7 @@ internal fun CameraWebRtcView(
         mainHandler.post {
             if (disposed.get()) return@post
             if (fallbackTriggered.compareAndSet(false, true)) {
-                if (!immediateMjpeg && preferH265ForUrl(activeWebrtcUrl) && !forceUdpForHevc && selectedTransport == "tcp") {
+                if (!immediateMjpeg && !isNestStream && !forceUdpForHevc && selectedTransport == "tcp") {
                     Log.w(tag, "RETRY_WEBRTC_HEVC_UDP url=$activeWebrtcUrl reason=$reason")
                     forceUdpForHevc = true
                     return@post
@@ -585,7 +585,7 @@ internal fun CameraWebRtcView(
         }
 
         val preferH265 = preferH265ForUrl(activeWebrtcUrl)
-        val wantIceTcp = preferH265 && !forceUdpForHevc
+        val wantIceTcp = !isNestStream && !forceUdpForHevc
 
         val parsedResult = withContext(WebRtcEngine.signalingDispatcher) {
             val iceComplete = CompletableDeferred<Unit>()

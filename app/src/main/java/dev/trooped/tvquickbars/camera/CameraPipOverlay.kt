@@ -25,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
@@ -338,19 +340,20 @@ private fun PipCountdownBar(
             delay(100L)
         }
     }
+    val barColor = accentColor ?: Color(0xFF38BDF8)
+    val trackColor = Color.Black.copy(alpha = 0.35f)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(3.dp)
-            .background(Color.Black.copy(alpha = 0.35f))
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .fillMaxWidth(fraction = fraction)
-                .background(accentColor ?: Color(0xFF38BDF8))
-        )
-    }
+            .drawBehind {
+                drawRect(color = trackColor)
+                val fillW = (size.width * fraction).coerceIn(0f, size.width)
+                if (fillW > 0f) {
+                    drawRect(color = barColor, size = Size(fillW, size.height))
+                }
+            }
+    )
 }
 
 /**
@@ -684,9 +687,20 @@ fun SingleCameraFeedView(
     }
 }
 
+internal fun formatRtspActiveCodec(sampleMimeType: String?, codecs: String?): String {
+    val mime = sampleMimeType?.lowercase().orEmpty()
+    val c = codecs?.lowercase().orEmpty()
+    return when {
+        mime.contains("hevc") || mime.contains("h265") || c.startsWith("hvc1") || c.startsWith("hev1") -> "rtsp:h265"
+        mime.contains("avc") || mime.contains("h264") || c.startsWith("avc1") -> "rtsp:h264"
+        mime.startsWith("video/") -> "rtsp:${mime.removePrefix("video/")}"
+        else -> "rtsp:h264"
+    }
+}
+
 enum class StreamLatency(val minBufferMs: Int, val maxBufferMs: Int, val startBufferMs: Int, val rebufferMs: Int) {
-    LOW_LATENCY(minBufferMs = 200, maxBufferMs = 1200, startBufferMs = 32, rebufferMs = 150),
-    BALANCED(minBufferMs = 600, maxBufferMs = 3000, startBufferMs = 350, rebufferMs = 500),
+    LOW_LATENCY(minBufferMs = 550, maxBufferMs = 2500, startBufferMs = 220, rebufferMs = 400),
+    BALANCED(minBufferMs = 800, maxBufferMs = 3000, startBufferMs = 350, rebufferMs = 550),
     HIGH_STABILITY(minBufferMs = 1500, maxBufferMs = 6000, startBufferMs = 1000, rebufferMs = 1500)
 }
 
@@ -756,6 +770,10 @@ private fun CameraRtspView(
     var videoH by remember(activeRtspUrl, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(0) }
     val latestOnFirstFrame by rememberUpdatedState(onFirstFrameMs)
     val latestOnSnapshotReady by rememberUpdatedState(onSnapshotReady)
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val settleHolder = remember(activeRtspUrl, config.transport, config.latency, config.useSoftwareDecoder) {
+        object { var runnable: Runnable? = null }
+    }
 
     LaunchedEffect(showDebug) {
         if (showDebug) {
@@ -830,8 +848,11 @@ private fun CameraRtspView(
                     if (config.latency == StreamLatency.LOW_LATENCY) {
                         setLiveConfiguration(
                             androidx.media3.common.MediaItem.LiveConfiguration.Builder()
-                                .setTargetOffsetMs(100)
-                                .setMaxPlaybackSpeed(1.06f)
+                                .setTargetOffsetMs(500)
+                                .setMinOffsetMs(300)
+                                .setMaxOffsetMs(1500)
+                                .setMaxPlaybackSpeed(1.02f)
+                                .setMinPlaybackSpeed(0.98f)
                                 .build()
                         )
                     }
@@ -883,7 +904,6 @@ private fun CameraRtspView(
                         }
 
                         override fun onRenderedFirstFrame() {
-                            isFirstFrameRendered = true
                             retryCount = 0
                             showDebug = false
                             lastError = null
@@ -891,16 +911,32 @@ private fun CameraRtspView(
                             val effH = if (videoH > 0) videoH else self.videoSize.height
                             videoW = effW
                             videoH = effH
-                            val codecName = self.videoFormat?.codecs ?: self.videoDecoderCounters?.let {
-                                self.videoFormat?.sampleMimeType
-                            }
-                            onCodecActive(codecName ?: "h264")
+                            val normalizedCodec = formatRtspActiveCodec(
+                                self.videoFormat?.sampleMimeType,
+                                self.videoFormat?.codecs
+                            )
+                            onCodecActive(normalizedCodec)
                             val ttff = (SystemClock.elapsedRealtime() - openedAtElapsedMs).coerceAtLeast(1L)
                             latestOnFirstFrame(ttff)
-                            Log.i("CameraRtspView", "FIRST_FRAME url=$activeRtspUrl size=${effW}x${effH} ttffMs=$ttff")
+                            Log.i("CameraRtspView", "FIRST_FRAME url=$activeRtspUrl codec=$normalizedCodec size=${effW}x${effH} ttffMs=$ttff")
+
+                            settleHolder.runnable?.let { mainHandler.removeCallbacks(it) }
+                            if (normalizedCodec == "rtsp:h265" || preferH265ForUrl(activeRtspUrl)) {
+                                val r = Runnable {
+                                    settleHolder.runnable = null
+                                    isFirstFrameRendered = true
+                                }
+                                settleHolder.runnable = r
+                                mainHandler.postDelayed(r, 80L)
+                            } else {
+                                settleHolder.runnable = null
+                                isFirstFrameRendered = true
+                            }
                         }
 
                         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                            settleHolder.runnable?.let { mainHandler.removeCallbacks(it) }
+                            settleHolder.runnable = null
                             val cause = error.cause?.message ?: "Unknown"
                             lastError = "Code: ${error.errorCodeName}\n$cause"
                             Log.e("CameraRtspView", "PLAYBACK_ERROR url=$activeRtspUrl code=${error.errorCodeName} msg=$cause")
@@ -1061,7 +1097,12 @@ private fun CameraRtspView(
     }
 
     DisposableEffect(player) {
-        onDispose { player?.release() }
+        onDispose {
+            settleHolder.runnable?.let { mainHandler.removeCallbacks(it) }
+            settleHolder.runnable = null
+            runCatching { player?.clearVideoSurface() }
+            player?.release()
+        }
     }
 }
 

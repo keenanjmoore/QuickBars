@@ -384,11 +384,23 @@ class QuickBarsHandlersTest {
     @Test
     fun fleetd_endpoint_derivation_and_webrtc_request_parsing_work() {
         assertEquals(
-            "http://192.168.1.146:8788/api/v1/webrtc?src=front_door" to "http://192.168.1.146:8788/api/v1/frame/front_door",
+            null to "http://192.168.1.146:8788/api/v1/frame/front_door",
             CameraPipController.deriveFleetdEndpoints("rtsp://192.168.1.146:8554/front_door")
         )
         assertEquals(
-            "http://192.168.1.146:8788/api/v1/webrtc?src=quad_mosaic" to null,
+            null to "http://192.168.1.146:8788/api/v1/frame/porch_left",
+            CameraPipController.deriveFleetdEndpoints("rtsp://192.168.1.146:8554/porch_zoom_hd")
+        )
+        assertEquals(
+            "http://192.168.1.146:8788/api/v1/webrtc?src=grill_zoom_hd" to "http://192.168.1.146:8788/api/v1/frame/grill_corner_left",
+            CameraPipController.deriveFleetdEndpoints("rtsp://192.168.1.146:8554/grill_zoom_hd", preferWebRtc = true)
+        )
+        assertEquals(
+            "http://192.168.1.146:8788/api/v1/webrtc?src=nest_garage" to "http://192.168.1.146:8788/api/v1/frame/nest_garage",
+            CameraPipController.deriveFleetdEndpoints("rtsp://192.168.1.146:8554/nest_garage")
+        )
+        assertEquals(
+            null to null,
             CameraPipController.deriveFleetdEndpoints("rtsp://192.168.1.146:8554/quad_mosaic")
         )
         assertEquals(
@@ -399,6 +411,10 @@ class QuickBarsHandlersTest {
             null to "http://192.168.1.146:8788/api/v1/frame/front_door",
             CameraPipController.deriveFleetdEndpoints("rtsp://192.168.1.146:8554/front_door", preferWebRtc = false)
         )
+        assertTrue(CameraPipController.shouldPreferWebRtcByDefault("rtsp://192.168.1.146:8554/nest_backyard"))
+        assertFalse(CameraPipController.shouldPreferWebRtcByDefault("rtsp://192.168.1.146:8554/porch_zoom_hd"))
+        assertEquals("porch_left", CameraPipController.resolveWideSnapshotStream("porch_zoom_hd"))
+        assertEquals("grill_corner_left", CameraPipController.resolveWideSnapshotStream("grill_zoom_hd"))
 
         val parsed = QuickBarsOpenHandler().parseCameraRequest(
             JSONObject()
@@ -473,6 +489,17 @@ class QuickBarsHandlersTest {
             "webrtc:h265",
             CameraPipController.aggregateGroupCodecs(listOf("webrtc:h265"))
         )
+        assertEquals(
+            "rtsp:h265+h264",
+            CameraPipController.aggregateGroupCodecs(listOf("rtsp:h264", "rtsp:h265"))
+        )
+        assertEquals(
+            "rtsp:h265+rtsp:h264+webrtc:h264",
+            CameraPipController.aggregateGroupCodecs(listOf("webrtc:h264", "rtsp:h264", "rtsp:h265"))
+        )
+        assertEquals("rtsp:h265", dev.trooped.tvquickbars.camera.formatRtspActiveCodec("video/hevc", "hvc1.1.6.L150"))
+        assertEquals("rtsp:h264", dev.trooped.tvquickbars.camera.formatRtspActiveCodec("video/avc", "avc1.640033"))
+        assertEquals("rtsp:h265", dev.trooped.tvquickbars.camera.formatRtspActiveCodec(null, "hev1.1.6.L150"))
     }
 
     @Test
@@ -502,6 +529,7 @@ class QuickBarsHandlersTest {
         assertEquals(0.20f, CameraPipController.computeEffectiveFadeStartAlpha(0.90f, 0.20f, 0.05f, preserveCurrentAlpha = true), 0.001f)
         assertEquals(0.90f, CameraPipController.computeEffectiveFadeStartAlpha(0.90f, 0.20f, 0.45f, preserveCurrentAlpha = false), 0.001f)
         assertEquals("2.0.4", AppUpdateManager.getVersionName(58))
+        assertEquals("2.0.5", AppUpdateManager.getVersionName(59))
     }
 
     @Test

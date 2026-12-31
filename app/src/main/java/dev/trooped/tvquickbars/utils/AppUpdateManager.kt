@@ -68,7 +68,8 @@ object AppUpdateManager {
         55 to "2.0.1",
         56 to "2.0.2",
         57 to "2.0.3",
-        58 to "2.0.4"
+        58 to "2.0.4",
+        59 to "2.0.5"
     )
 
     fun getVersionName(versionCode: Int): String {

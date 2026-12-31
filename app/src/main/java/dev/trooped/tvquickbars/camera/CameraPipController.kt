@@ -1387,7 +1387,7 @@ class CameraPipController(
             ?: req.cameraEntity?.takeIf { it.startsWith("camera.", ignoreCase = true) }
         val (snapshot, snapshotToken) = buildHaSnapshotUrlAndToken(snapshotEntityId)
         val fallbackMjpeg = if (isGo2RtcNestStream(sanitized)) null else buildHaMjpegUrl(snapshotEntityId)
-        val preferWebRtc = req.preferWebRtc ?: true
+        val preferWebRtc = req.preferWebRtc ?: shouldPreferWebRtcByDefault(sanitized)
         val (derivedWebRtc, derivedFastSnap) = deriveFleetdEndpoints(sanitized, preferWebRtc = preferWebRtc)
         val resolvedWebRtcUrl = req.webrtcUrl?.takeIf { it.isNotBlank() }
             ?: if (preferWebRtc) derivedWebRtc else null
@@ -1581,7 +1581,7 @@ class CameraPipController(
                 }
                 val elapsed = (SystemClock.elapsedRealtime() - startElapsed).coerceAtLeast(0L)
                 val v = computeFadeAlpha(startAlpha, endAlpha, elapsed, durationMs)
-                if (abs(v - lastApplied) >= 0.01f || elapsed >= durationMs) {
+                if (abs(v - lastApplied) >= 0.02f || elapsed >= durationMs) {
                     lastApplied = v
                     instance.layoutParams.alpha = v
                     if (instance.view.isAttachedToWindow) {
@@ -1589,14 +1589,14 @@ class CameraPipController(
                     }
                 }
                 if (elapsed < durationMs) {
-                    mainHandler.postDelayed(this, 150L)
+                    mainHandler.postDelayed(this, 250L)
                 } else {
                     instance.fadeRunnable = null
                 }
             }
         }
         instance.fadeRunnable = tick
-        mainHandler.postDelayed(tick, 150L)
+        mainHandler.postDelayed(tick, 250L)
         Log.i(TAG, "FADE_OPACITY_START slot=${instance.slotKey} from=$startAlpha to=$endAlpha durationSec=$timeoutSec")
     }
 
@@ -1615,6 +1615,24 @@ class CameraPipController(
             "grill_zoom" to "grill_corner_left",
             "grill_corner_right" to "grill_corner_left"
         )
+        private val WIDE_SNAPSHOT_STREAM_MAP = mapOf(
+            "porch_wide" to "porch_left",
+            "porch_wide_4k" to "porch_left",
+            "porch_zoom" to "porch_left",
+            "porch_zoom_hd" to "porch_left",
+            "porch_right" to "porch_left",
+            "grill_wide" to "grill_corner_left",
+            "grill_wide_4k" to "grill_corner_left",
+            "grill_zoom" to "grill_corner_left",
+            "grill_zoom_hd" to "grill_corner_left",
+            "grill_corner_right" to "grill_corner_left"
+        )
+
+        internal fun resolveWideSnapshotStream(stream: String): String =
+            WIDE_SNAPSHOT_STREAM_MAP[stream] ?: stream
+
+        internal fun shouldPreferWebRtcByDefault(rtspUrl: String?): Boolean =
+            isGo2RtcNestStream(rtspUrl)
 
         internal fun isTegraOrShieldHardware(
             manufacturer: String?,
@@ -1663,9 +1681,15 @@ class CameraPipController(
          */
         internal fun prefetchFastSnapshotsForRequest(req: CameraRequest) {
             val urls = LinkedHashSet<String>()
-            deriveFleetdEndpoints(req.rtspUrl, preferWebRtc = req.preferWebRtc ?: true).second?.let { urls += it }
+            deriveFleetdEndpoints(
+                req.rtspUrl,
+                preferWebRtc = req.preferWebRtc ?: shouldPreferWebRtcByDefault(req.rtspUrl)
+            ).second?.let { urls += it }
             req.cameras?.forEach { sub ->
-                deriveFleetdEndpoints(sub.rtspUrl, preferWebRtc = sub.preferWebRtc ?: req.preferWebRtc ?: true).second?.let { urls += it }
+                deriveFleetdEndpoints(
+                    sub.rtspUrl,
+                    preferWebRtc = sub.preferWebRtc ?: req.preferWebRtc ?: shouldPreferWebRtcByDefault(sub.rtspUrl)
+                ).second?.let { urls += it }
             }
             for (fastUrl in urls) {
                 if (hasFreshPrefetchedSnapshot(fastUrl)) continue
@@ -1694,23 +1718,33 @@ class CameraPipController(
         }
 
         /**
-         * Aggregates active per-tile codecs inside a MultiCameraPipOverlay (e.g., `webrtc:h265+h264`)
-         * so telemetry retains mixed-codec visibility across 2x2 Quad Grids.
+         * Aggregates active per-tile codecs inside a MultiCameraPipOverlay (e.g., `rtsp:h265+h264`
+         * or `webrtc:h265+h264`) so telemetry retains mixed-codec visibility across 2x2 Quad Grids.
          */
         internal fun aggregateGroupCodecs(codecs: Collection<String>): String? {
             val distinct = codecs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             if (distinct.isEmpty()) return null
             if (distinct.size == 1) return distinct.first()
             val allWebRtc = distinct.all { it.startsWith("webrtc:") }
-            val parts = if (allWebRtc) {
-                distinct.map { it.removePrefix("webrtc:") }
-            } else {
-                distinct
+            val allRtsp = !allWebRtc && distinct.all { it.startsWith("rtsp:") }
+            val parts = when {
+                allWebRtc -> distinct.map { it.removePrefix("webrtc:") }
+                allRtsp -> distinct.map { it.removePrefix("rtsp:") }
+                else -> distinct
             }
             val ordered = parts.sortedWith(
                 compareBy<String>(
                     {
-                        when (it.lowercase()) {
+                        val lower = it.lowercase()
+                        when {
+                            lower.startsWith("rtsp:") -> 0
+                            lower.startsWith("webrtc:") -> 1
+                            else -> 2
+                        }
+                    },
+                    {
+                        val raw = it.substringAfter(':').lowercase()
+                        when (raw) {
                             "h265", "hevc" -> 0
                             "h264" -> 1
                             else -> 2
@@ -1719,19 +1753,23 @@ class CameraPipController(
                     { it.lowercase() }
                 )
             )
-            return if (allWebRtc) "webrtc:${ordered.joinToString("+")}" else ordered.joinToString("+")
+            return when {
+                allWebRtc -> "webrtc:${ordered.joinToString("+")}"
+                allRtsp -> "rtsp:${ordered.joinToString("+")}"
+                else -> ordered.joinToString("+")
+            }
         }
 
         internal fun isGo2RtcNestStream(rtspUrl: String?): Boolean =
             !rtspUrl.isNullOrBlank() && rtspUrl.contains(":8554/nest_", ignoreCase = true)
 
         /**
-         * Derives local `kjm_quickbars_fleetd` (`:8788`) WHEP WebRTC + `<2ms` RAM JPEG endpoints
-         * for `go2rtc` `:8554/<stream>` RTSP URLs using pure JVM [java.net.URI] parsing.
+         * Derives local `kjm_quickbars_fleetd` (`:8788`) WHEP WebRTC (for Nest streams or explicit
+         * `preferWebRtc`) + wide-lens `<2ms` RAM JPEG endpoints for `go2rtc` `:8554/<stream>` URLs.
          */
         internal fun deriveFleetdEndpoints(
             rtspUrl: String?,
-            preferWebRtc: Boolean = true,
+            preferWebRtc: Boolean = shouldPreferWebRtcByDefault(rtspUrl),
             fleetdPort: Int = 8788
         ): Pair<String?, String?> {
             val raw = rtspUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null to null
@@ -1745,7 +1783,8 @@ class CameraPipController(
             val fastSnap = if (stream.equals("quad_mosaic", ignoreCase = true)) {
                 null
             } else {
-                "http://$host:$fleetdPort/api/v1/frame/$stream"
+                val snapStream = resolveWideSnapshotStream(stream)
+                "http://$host:$fleetdPort/api/v1/frame/$snapStream"
             }
             return webrtc to fastSnap
         }
@@ -2060,7 +2099,7 @@ class CameraPipController(
             muteAudio = req.muteAudio ?: false
         )
 
-        val preferWebRtc = req.preferWebRtc ?: true
+        val preferWebRtc = req.preferWebRtc ?: shouldPreferWebRtcByDefault(rtsp)
         val (derivedWebRtc, derivedFastSnap) = if (rtsp != null) {
             deriveFleetdEndpoints(rtsp, preferWebRtc = preferWebRtc)
         } else {

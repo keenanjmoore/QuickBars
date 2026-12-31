@@ -51,8 +51,20 @@ func TestValidationAndMappingHelpers(t *testing.T) {
 	if got := MapWebRTCStreamForOffer("grill_zoom_hd", h264Offer); got != "grill_corner_right" {
 		t.Fatalf("MapWebRTCStreamForOffer(grill_zoom_hd, H264) = %q, want grill_corner_right", got)
 	}
-	if got := resolveFrameCacheStream("porch_zoom"); got != "porch_zoom_hd" {
-		t.Fatalf("resolveFrameCacheStream(porch_zoom) = %q, want porch_zoom_hd", got)
+	if got := resolveFrameCacheStream("porch_zoom"); got != "porch_left" {
+		t.Fatalf("resolveFrameCacheStream(porch_zoom) = %q, want porch_left", got)
+	}
+	if got := resolveFrameCacheStream("porch_zoom_hd"); got != "porch_left" {
+		t.Fatalf("resolveFrameCacheStream(porch_zoom_hd) = %q, want porch_left", got)
+	}
+	if got := resolveFrameCacheStream("porch_right"); got != "porch_left" {
+		t.Fatalf("resolveFrameCacheStream(porch_right) = %q, want porch_left", got)
+	}
+	if got := resolveFrameCacheStream("grill_zoom_hd"); got != "grill_corner_left" {
+		t.Fatalf("resolveFrameCacheStream(grill_zoom_hd) = %q, want grill_corner_left", got)
+	}
+	if got := resolveFrameCacheStream("grill_corner_right"); got != "grill_corner_left" {
+		t.Fatalf("resolveFrameCacheStream(grill_corner_right) = %q, want grill_corner_left", got)
 	}
 
 	if got := NestStreamForStateChange("binary_sensor.garage_person_occupancy", "on", "off"); got != "nest_garage_raw" {
@@ -536,6 +548,10 @@ func TestGetFrameStaleWhileRevalidateFallback(t *testing.T) {
 	jpg, status, err = w.GetFrameWithStatus(ctx, "grill_corner_left")
 	if err != nil || status != "HIT" || !IsValidJPEG(jpg) {
 		t.Fatalf("expected cached HIT, got status=%s err=%v", status, err)
+	}
+	jpg, status, err = w.GetFrameWithStatus(ctx, "grill_zoom_hd")
+	if err != nil || status != "HIT" || !IsValidJPEG(jpg) {
+		t.Fatalf("expected cached wide-lens HIT for grill_zoom_hd, got status=%s err=%v", status, err)
 	}
 
 	// (b) After FrameMaxAge expires and upstream returns HTTP 500, serve STALE fallback.

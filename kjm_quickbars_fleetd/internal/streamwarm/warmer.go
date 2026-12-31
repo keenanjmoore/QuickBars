@@ -226,11 +226,15 @@ func MapWebRTCStreamForOffer(src string, offerSDP []byte) string {
 
 var frameCacheAliases = map[string]string{
 	"porch_wide":         "porch_left",
-	"porch_zoom":         "porch_zoom_hd",
-	"porch_right":        "porch_zoom_hd",
+	"porch_wide_4k":      "porch_left",
+	"porch_zoom":         "porch_left",
+	"porch_zoom_hd":      "porch_left",
+	"porch_right":        "porch_left",
 	"grill_wide":         "grill_corner_left",
-	"grill_zoom":         "grill_zoom_hd",
-	"grill_corner_right": "grill_zoom_hd",
+	"grill_wide_4k":      "grill_corner_left",
+	"grill_zoom":         "grill_corner_left",
+	"grill_zoom_hd":      "grill_corner_left",
+	"grill_corner_right": "grill_corner_left",
 }
 
 func resolveFrameCacheStream(stream string) string {
@@ -685,9 +689,10 @@ func (w *Warmer) refreshTargetStreams() []string {
 	seen := make(map[string]struct{}, len(w.persistentStreams)+4)
 	out := make([]string, 0, len(w.persistentStreams)+4)
 	for _, s := range w.persistentStreams {
-		if _, ok := seen[s]; !ok {
-			seen[s] = struct{}{}
-			out = append(out, s)
+		mapped := resolveFrameCacheStream(s)
+		if _, ok := seen[mapped]; !ok {
+			seen[mapped] = struct{}{}
+			out = append(out, mapped)
 		}
 	}
 
@@ -712,14 +717,15 @@ func (w *Warmer) runFrameRefresher() {
 	defer ticker.Stop()
 
 	// Kick first refresh promptly after startup when awake.
-	for i := 0; i < len(w.persistentStreams); i++ {
+	initialTargets := w.refreshTargetStreams()
+	for i := 0; i < len(initialTargets); i++ {
 		if w.rootCtx.Err() != nil {
 			return
 		}
 		if w.anyTVAwake != nil && !w.anyTVAwake() {
 			break
 		}
-		stream := w.persistentStreams[i]
+		stream := initialTargets[i]
 		if jpg, err := w.fetchJPEG(w.rootCtx, stream); err == nil {
 			w.mu.Lock()
 			w.frames[stream] = frameEntry{data: jpg, fetchedAt: time.Now()}
