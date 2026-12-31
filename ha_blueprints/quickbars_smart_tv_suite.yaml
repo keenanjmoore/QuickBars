@@ -929,25 +929,15 @@ actions:
           {{ 'Always' if ((motion_sensors_list | length) > 0) else 'Off' }}
         {% endif %}
       allow_person_now: >
-        {% if person_sched == 'Off' %}
-          false
-        {% elif person_sched == 'Night Only' %}
-          {{ is_state('sun.sun', 'below_horizon') }}
-        {% elif person_sched == 'Daytime Only' %}
-          {{ is_state('sun.sun', 'above_horizon') }}
-        {% else %}
-          true
-        {% endif %}
+        {{ false if (person_sched == 'Off')
+           else (is_state('sun.sun', 'below_horizon') if (person_sched == 'Night Only')
+           else (is_state('sun.sun', 'above_horizon') if (person_sched == 'Daytime Only')
+           else true)) }}
       allow_general_motion: >
-        {% if motion_sched == 'Off' %}
-          false
-        {% elif motion_sched == 'Night Only' %}
-          {{ is_state('sun.sun', 'below_horizon') }}
-        {% elif motion_sched == 'Daytime Only' %}
-          {{ is_state('sun.sun', 'above_horizon') }}
-        {% else %}
-          true
-        {% endif %}
+        {{ false if (motion_sched == 'Off')
+           else (is_state('sun.sun', 'below_horizon') if (motion_sched == 'Night Only')
+           else (is_state('sun.sun', 'above_horizon') if (motion_sched == 'Daytime Only')
+           else true)) }}
       hold_until_clear_ent: !input hold_until_clear_helper
       hold_clear_secs_ent: !input hold_clear_seconds_helper
       hold_max_cap: !input hold_max_seconds
@@ -1137,7 +1127,7 @@ actions:
                   {% set exp_rtsp = smap.get(selected_rtsp, 0) | float(0) %}
                   {{ (exp_cam > now().timestamp()) or (exp_rtsp > now().timestamp()) }}
                 {% else %}
-                  false
+                  {{ false }}
                 {% endif %}
               duplicate_physical_recent: >
                 {%- set ns = namespace(dup=false) -%}
