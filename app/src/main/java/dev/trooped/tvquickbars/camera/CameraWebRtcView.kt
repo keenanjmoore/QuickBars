@@ -163,7 +163,10 @@ internal object WebRtcEngine {
 /**
  * Lightweight TextureView + EglRenderer + VideoSink suitable for rounded/fading WindowManager overlays.
  */
-internal class WebRtcTextureView(context: Context) :
+internal class WebRtcTextureView(
+    context: Context,
+    private val requiredStableFrames: Int = 1
+) :
     TextureView(context),
     TextureView.SurfaceTextureListener,
     VideoSink {
@@ -172,7 +175,14 @@ internal class WebRtcTextureView(context: Context) :
     private val mainHandler = Handler(Looper.getMainLooper())
     private val rendererInitialized = AtomicBoolean(false)
     private val released = AtomicBoolean(false)
+    private val rendererReleaseQueued = AtomicBoolean(false)
     private val firstFrameReported = AtomicBoolean(false)
+    private val frameStateLock = Any()
+    private val surfaceLock = Any()
+
+    private var eglReleased = false
+    private var pendingReleaseSurface: SurfaceTexture? = null
+    private var stableFrames = 0
 
     @Volatile
     private var lastW = 0
@@ -191,13 +201,21 @@ internal class WebRtcTextureView(context: Context) :
         surfaceTextureListener = this
     }
 
+    fun markDetaching() {
+        released.set(true)
+        onFirstFrameRendered = null
+        onVideoSizeChanged = null
+    }
+
     fun attach(eglContext: EglBase.Context) {
         if (released.get()) return
         if (rendererInitialized.compareAndSet(false, true)) {
             eglRenderer.init(eglContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
-            if (isAvailable) {
-                surfaceTexture?.let { st ->
-                    eglRenderer.createEglSurface(st)
+            synchronized(surfaceLock) {
+                if (!released.get() && !eglReleased && isAvailable) {
+                    surfaceTexture?.let { st ->
+                        eglRenderer.createEglSurface(st)
+                    }
                 }
             }
         }
@@ -208,45 +226,74 @@ internal class WebRtcTextureView(context: Context) :
         eglRenderer.onFrame(frame)
         val w = frame.rotatedWidth
         val h = frame.rotatedHeight
-        if (w > 0 && h > 0 && (w != lastW || h != lastH)) {
-            lastW = w
-            lastH = h
+        var reportSize = false
+        var shouldReportFirst = false
+        synchronized(frameStateLock) {
+            if (w > 0 && h > 0 && (w != lastW || h != lastH)) {
+                lastW = w
+                lastH = h
+                stableFrames = 1
+                reportSize = true
+            } else {
+                stableFrames += 1
+            }
+            if (stableFrames >= requiredStableFrames.coerceAtLeast(1)) {
+                shouldReportFirst = firstFrameReported.compareAndSet(false, true)
+            }
+        }
+        if (reportSize) {
             mainHandler.post { onVideoSizeChanged?.invoke(w, h) }
         }
-        if (firstFrameReported.compareAndSet(false, true)) {
+        if (shouldReportFirst) {
             mainHandler.post { onFirstFrameRendered?.invoke() }
         }
     }
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-        if (!released.get() && rendererInitialized.get()) {
-            eglRenderer.createEglSurface(surface)
+        synchronized(surfaceLock) {
+            if (!released.get() && rendererInitialized.get() && !eglReleased) {
+                eglRenderer.createEglSurface(surface)
+            }
         }
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-        if (rendererInitialized.get()) {
-            val latch = CountDownLatch(1)
-            runCatching {
-                eglRenderer.releaseEglSurface { latch.countDown() }
-                latch.await(500L, TimeUnit.MILLISECONDS)
+        synchronized(surfaceLock) {
+            if (!rendererInitialized.get() || eglReleased) {
+                return true
             }
+            pendingReleaseSurface = surface
         }
-        return true
+        runCatching { eglRenderer.releaseEglSurface {} }
+        return false
     }
 
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
 
-    fun releaseRenderer() {
-        if (released.compareAndSet(false, true)) {
-            onFirstFrameRendered = null
-            onVideoSizeChanged = null
-            surfaceTextureListener = null
+    fun releaseRendererAsync(executor: Executor = WebRtcEngine.releaseExecutor) {
+        markDetaching()
+        if (!rendererReleaseQueued.compareAndSet(false, true)) return
+        executor.execute {
             if (rendererInitialized.get()) {
+                val latch = CountDownLatch(1)
+                runCatching {
+                    eglRenderer.releaseEglSurface { latch.countDown() }
+                    latch.await(300L, TimeUnit.MILLISECONDS)
+                }
                 runCatching { eglRenderer.release() }
             }
+            val surfaceToRelease = synchronized(surfaceLock) {
+                eglReleased = true
+                val s = pendingReleaseSurface
+                pendingReleaseSurface = null
+                s
+            }
+            if (surfaceToRelease != null) {
+                runCatching { surfaceToRelease.release() }
+            }
+            mainHandler.post { surfaceTextureListener = null }
         }
     }
 }
@@ -350,12 +397,15 @@ internal fun CameraWebRtcView(
 
     var activeWebrtcUrl by remember(webrtcUrl) { mutableStateOf(webrtcUrl) }
     var triedH264WebRtcRetry by remember(webrtcUrl) { mutableStateOf(false) }
+    var forceUdpForHevc by remember(webrtcUrl) { mutableStateOf(false) }
+    val attemptKey = "$activeWebrtcUrl|udpOnly=$forceUdpForHevc"
 
-    var isFirstFrameRendered by remember(activeWebrtcUrl) { mutableStateOf(false) }
-    var negotiatedCodec by remember(activeWebrtcUrl) { mutableStateOf("webrtc:h264") }
+    var isFirstFrameRendered by remember(attemptKey) { mutableStateOf(false) }
+    var negotiatedCodec by remember(attemptKey) { mutableStateOf("webrtc:h264") }
+    var selectedTransport by remember(attemptKey) { mutableStateOf("udp") }
     var snapshotBmp by remember(fastSnapshotUrl, snapshotUrl) { mutableStateOf<Bitmap?>(null) }
-    var videoW by remember(activeWebrtcUrl) { mutableStateOf(0) }
-    var videoH by remember(activeWebrtcUrl) { mutableStateOf(0) }
+    var videoW by remember(attemptKey) { mutableStateOf(0) }
+    var videoH by remember(attemptKey) { mutableStateOf(0) }
 
     val latestOnFallback by rememberUpdatedState(onFallback)
     val latestOnCodecActive by rememberUpdatedState(onCodecActive)
@@ -369,16 +419,24 @@ internal fun CameraWebRtcView(
     }
 
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val textureView = remember(activeWebrtcUrl) { WebRtcTextureView(context) }
-    val trackLock = remember(activeWebrtcUrl, config.muteAudio) { Any() }
-    val attachedVideoTrackRef = remember(activeWebrtcUrl, config.muteAudio) { VideoTrackRef() }
-    val fallbackTriggered = remember(activeWebrtcUrl, config.muteAudio) { AtomicBoolean(false) }
-    val disposed = remember(activeWebrtcUrl, config.muteAudio) { AtomicBoolean(false) }
+    val textureView = remember(attemptKey) {
+        val settleFrames = if (preferH265ForUrl(activeWebrtcUrl)) 4 else 1
+        WebRtcTextureView(context, requiredStableFrames = settleFrames)
+    }
+    val trackLock = remember(attemptKey, config.muteAudio) { Any() }
+    val attachedVideoTrackRef = remember(attemptKey, config.muteAudio) { VideoTrackRef() }
+    val fallbackTriggered = remember(attemptKey, config.muteAudio) { AtomicBoolean(false) }
+    val disposed = remember(attemptKey, config.muteAudio) { AtomicBoolean(false) }
 
     fun triggerFallback(immediateMjpeg: Boolean, reason: String) {
         mainHandler.post {
             if (disposed.get()) return@post
             if (fallbackTriggered.compareAndSet(false, true)) {
+                if (!immediateMjpeg && preferH265ForUrl(activeWebrtcUrl) && !forceUdpForHevc && selectedTransport == "tcp") {
+                    Log.w(tag, "RETRY_WEBRTC_HEVC_UDP url=$activeWebrtcUrl reason=$reason")
+                    forceUdpForHevc = true
+                    return@post
+                }
                 if (!triedH264WebRtcRetry && !immediateMjpeg) {
                     val h264Retry = mapWebRtcUrlToH264Retry(activeWebrtcUrl)
                     if (h264Retry != null) {
@@ -445,8 +503,8 @@ internal fun CameraWebRtcView(
         }
     }
 
-    // Wire TextureView callbacks (EGL surface + renderer release happen cleanly in AndroidView.onRelease)
-    DisposableEffect(activeWebrtcUrl) {
+    // Wire TextureView callbacks (ordered off-UI EGL/Surface release happens via WebRtcEngine.releaseExecutor)
+    DisposableEffect(attemptKey) {
         textureView.onVideoSizeChanged = { w, h ->
             videoW = w
             videoH = h
@@ -457,7 +515,7 @@ internal fun CameraWebRtcView(
                 latestOnCodecActive(negotiatedCodec)
                 val ttff = (SystemClock.elapsedRealtime() - openedAtElapsedMs).coerceAtLeast(1L)
                 latestOnFirstFrame(ttff)
-                Log.i(tag, "WEBRTC_FIRST_FRAME url=$activeWebrtcUrl codec=$negotiatedCodec size=${videoW}x${videoH} ttffMs=$ttff")
+                Log.i(tag, "WEBRTC_FIRST_FRAME url=$activeWebrtcUrl codec=$negotiatedCodec transport=$selectedTransport size=${videoW}x${videoH} ttffMs=$ttff")
             }
         }
 
@@ -467,7 +525,7 @@ internal fun CameraWebRtcView(
         }
     }
 
-    val pcHandle = remember(activeWebrtcUrl, config.muteAudio) {
+    val pcHandle = remember(attemptKey, config.muteAudio) {
         SafePeerConnectionHandle<PeerConnection> { pc ->
             runCatching { pc.close() }
             runCatching { pc.dispose() }
@@ -475,9 +533,10 @@ internal fun CameraWebRtcView(
     }
 
     // Registered BEFORE LaunchedEffect so LIFO teardown cancels coroutines before native disposal.
-    DisposableEffect(activeWebrtcUrl, config.muteAudio) {
+    DisposableEffect(attemptKey, config.muteAudio) {
         onDispose {
             disposed.set(true)
+            textureView.markDetaching()
             val vt = synchronized(trackLock) {
                 val cur = attachedVideoTrackRef.track
                 attachedVideoTrackRef.track = null
@@ -487,10 +546,11 @@ internal fun CameraWebRtcView(
                 runCatching { vt.removeSink(textureView) }
             }
             pcHandle.releaseAsync(WebRtcEngine.releaseExecutor)
+            textureView.releaseRendererAsync(WebRtcEngine.releaseExecutor)
         }
     }
 
-    LaunchedEffect(activeWebrtcUrl, config.muteAudio) {
+    LaunchedEffect(attemptKey, config.muteAudio) {
         if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
 
         val initPair = withContext(WebRtcEngine.signalingDispatcher) {
@@ -525,9 +585,13 @@ internal fun CameraWebRtcView(
             }
         }
 
-        val parsedAnswer = withContext(WebRtcEngine.signalingDispatcher) {
+        val preferH265 = preferH265ForUrl(activeWebrtcUrl)
+        val wantIceTcp = preferH265 && !forceUdpForHevc
+
+        val parsedResult = withContext(WebRtcEngine.signalingDispatcher) {
             val iceComplete = CompletableDeferred<Unit>()
             val lanUdpReady = CompletableDeferred<Unit>()
+            val lanTcpReady = CompletableDeferred<Unit>()
 
             val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -558,12 +622,12 @@ internal fun CameraWebRtcView(
 
                     override fun onIceCandidate(candidate: IceCandidate?) {
                         if (candidate != null) {
-                            val sdp = candidate.sdp
-                            if (sdp.contains(" udp ", ignoreCase = true) &&
-                                !sdp.contains(" 127.0.0.1 ") &&
-                                !sdp.contains("::")
-                            ) {
+                            val candLine = "a=" + candidate.sdp.removePrefix("a=")
+                            if (isLanIpv4CandidateLine(candLine, "udp")) {
                                 lanUdpReady.complete(Unit)
+                            }
+                            if (isLanIpv4CandidateLine(candLine, "tcp")) {
+                                lanTcpReady.complete(Unit)
                             }
                         }
                     }
@@ -597,7 +661,7 @@ internal fun CameraWebRtcView(
             val recvOnly = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
             val videoTransceiver = pcHandle.withActive { curPc ->
                 val vTx = curPc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, recvOnly)
-                applyHardwareCodecPreferences(factory, vTx, preferH265 = preferH265ForUrl(activeWebrtcUrl))
+                applyHardwareCodecPreferences(factory, vTx, preferH265 = preferH265)
                 if (!config.muteAudio) {
                     curPc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, recvOnly)
                 }
@@ -619,8 +683,14 @@ internal fun CameraWebRtcView(
                 return@withContext null
             }
 
-            withTimeoutOrNull(120L) {
-                lanUdpReady.await()
+            if (wantIceTcp) {
+                withTimeoutOrNull(380L) {
+                    lanTcpReady.await()
+                }
+            } else {
+                withTimeoutOrNull(120L) {
+                    lanUdpReady.await()
+                }
             }
 
             if (disposed.get() || pcHandle.isDisposed) return@withContext null
@@ -638,8 +708,15 @@ internal fun CameraWebRtcView(
                 )
                 return@withContext null
             }
-            whepResp.answerSdp
+            if (wantIceTcp) {
+                preferTcpCandidatesIfAvailable(localOfferSdp, whepResp.answerSdp)
+            } else {
+                whepResp.answerSdp to "udp"
+            }
         } ?: return@LaunchedEffect
+
+        val parsedAnswer = parsedResult.first
+        selectedTransport = parsedResult.second
 
         if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
         negotiatedCodec = parseNegotiatedVideoCodecFromSdp(parsedAnswer)
@@ -686,7 +763,7 @@ internal fun CameraWebRtcView(
     }
 
     Box(modifier = modifier.background(Color.Black), contentAlignment = Alignment.Center) {
-        key(activeWebrtcUrl) {
+        key(attemptKey) {
             AndroidView(
                 factory = {
                     textureView.apply {
@@ -694,7 +771,7 @@ internal fun CameraWebRtcView(
                     }
                 },
                 onRelease = { view ->
-                    view.releaseRenderer()
+                    view.releaseRendererAsync(WebRtcEngine.releaseExecutor)
                 },
                 modifier = surfaceMod
             )
@@ -886,6 +963,33 @@ internal fun normalizeSdpCrlf(raw: String): String {
         .filter { it.isNotBlank() }
     if (lines.isEmpty()) return ""
     return lines.joinToString("\r\n", postfix = "\r\n")
+}
+
+internal fun isLanIpv4CandidateLine(line: String, protocol: String): Boolean {
+    val trimmed = line.trim()
+    if (!trimmed.startsWith("a=candidate:", ignoreCase = true)) return false
+    val tokens = trimmed.split(' ').filter { it.isNotBlank() }
+    val protoToken = tokens.getOrNull(2)?.lowercase() ?: return false
+    val ipToken = tokens.getOrNull(4) ?: return false
+    if (protoToken != protocol.lowercase()) return false
+    if (ipToken == "127.0.0.1" || ipToken.contains(":")) return false
+    return true
+}
+
+internal fun preferTcpCandidatesIfAvailable(offerSdp: String, answerSdp: String): Pair<String, String> {
+    val offerLines = normalizeSdpCrlf(offerSdp).split("\r\n")
+    val answerLines = normalizeSdpCrlf(answerSdp).split("\r\n").filter { it.isNotBlank() }
+    val offerHasTcp = offerLines.any { isLanIpv4CandidateLine(it, "tcp") }
+    val answerHasTcp = answerLines.any { isLanIpv4CandidateLine(it, "tcp") }
+    if (!offerHasTcp || !answerHasTcp) {
+        return normalizeSdpCrlf(answerSdp) to "udp"
+    }
+    val filtered = answerLines.filterNot { line ->
+        line.startsWith("a=candidate:", ignoreCase = true) &&
+            (line.split(' ').getOrNull(2)?.equals("udp", ignoreCase = true) == true)
+    }
+    val rebuilt = normalizeSdpCrlf(filtered.joinToString("\r\n"))
+    return if (rebuilt.isNotBlank()) rebuilt to "tcp" else normalizeSdpCrlf(answerSdp) to "udp"
 }
 
 internal fun preferH265ForUrl(webrtcUrl: String): Boolean {

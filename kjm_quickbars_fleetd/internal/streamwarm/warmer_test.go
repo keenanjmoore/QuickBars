@@ -493,3 +493,63 @@ func TestGetFrameSingleflightAndRateLimitCooldown(t *testing.T) {
 		t.Fatal("expected GetFrame during active 429 cooldown to fail fast")
 	}
 }
+
+func TestGetFrameStaleWhileRevalidateFallback(t *testing.T) {
+	fakeJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0xFF, 0xD9}
+	var (
+		mu       sync.Mutex
+		failNext = false
+	)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/frame.jpeg" {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		shouldFail := failNext
+		mu.Unlock()
+		if shouldFail {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(fakeJPEG)
+	}))
+	defer apiSrv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := New(ctx, Config{
+		Go2RTCAPIBase:     apiSrv.URL,
+		PersistentStreams: []string{},
+		AnyTVAwake:        func() bool { return true },
+		FrameMaxAge:       40 * time.Millisecond,
+		FrameMaxStale:     5 * time.Second,
+		Logger:            slog.Default(),
+	})
+
+	// (a) Initial MISS -> cached HIT.
+	jpg, status, err := w.GetFrameWithStatus(ctx, "grill_corner_left")
+	if err != nil || status != "MISS" || !IsValidJPEG(jpg) {
+		t.Fatalf("expected initial MISS valid JPEG, got status=%s err=%v", status, err)
+	}
+	jpg, status, err = w.GetFrameWithStatus(ctx, "grill_corner_left")
+	if err != nil || status != "HIT" || !IsValidJPEG(jpg) {
+		t.Fatalf("expected cached HIT, got status=%s err=%v", status, err)
+	}
+
+	// (b) After FrameMaxAge expires and upstream returns HTTP 500, serve STALE fallback.
+	time.Sleep(60 * time.Millisecond)
+	mu.Lock()
+	failNext = true
+	mu.Unlock()
+	jpg, status, err = w.GetFrameWithStatus(ctx, "grill_corner_left")
+	if err != nil || status != "STALE" || !IsValidJPEG(jpg) {
+		t.Fatalf("expected STALE fallback on upstream 500, got status=%s err=%v", status, err)
+	}
+
+	// (c) Uncached stream on HTTP 500 still returns an error.
+	if _, _, err := w.GetFrameWithStatus(ctx, "porch_left"); err == nil {
+		t.Fatal("expected error for uncached stream on upstream HTTP 500")
+	}
+}

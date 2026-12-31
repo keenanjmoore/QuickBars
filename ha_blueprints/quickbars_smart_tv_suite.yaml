@@ -1,7 +1,7 @@
 blueprint:
-  name: "kjm Quickbars Smart TV Camera & Alert Suite (v2.0.2)"
+  name: "kjm Quickbars Smart TV Camera & Alert Suite (v2.0.3)"
   description: >
-    All-in-one kjm Quickbars v2.0.2 Smart TV automation blueprint unifying motion & doorbell camera
+    All-in-one kjm Quickbars v2.0.3 Smart TV automation blueprint unifying motion & doorbell camera
     H.265/H.264 WebRTC/RTSP/HA-proxy PiP pop-ups, auto-track telephoto zoom vs wide lens selection per detection type,
     automatic H.264 stream selection for pre-v2.0.1 legacy TVs, separate Person vs Motion schedule ("when")
     and display/post-stop durations, Hold-Until-Clear countdown extension, snapshot-first frame preloading,
@@ -829,10 +829,14 @@ triggers:
     entity_id: !input person_binary_sensors
     to: "on"
     id: binary_motion
+    variables:
+      triggered_event_type: ""
   - trigger: state
     entity_id: !input motion_binary_sensors
     to: "on"
     id: general_motion
+    variables:
+      triggered_event_type: ""
   - trigger: state
     entity_id: !input camera_event_entities
     not_from:
@@ -842,6 +846,11 @@ triggers:
       - unavailable
       - unknown
     id: event_motion
+    variables:
+      triggered_event_type: >
+        {{ (trigger.to_state.attributes.get('event_type', '') | default('', true))
+           if (trigger.to_state is defined and trigger.to_state is not none and trigger.to_state.attributes is defined)
+           else '' }}
   - trigger: state
     entity_id: !input helper_sync_entities
     id: helper_sync
@@ -1065,7 +1074,7 @@ actions:
                 {% set ev_ts = as_timestamp(trigger.to_state.state, 0) if has_to else 0 %}
                 {% set ev_age = (as_timestamp(now()) - ev_ts) if ev_ts > 0 else 999999 %}
                 {% set state_changed = (trigger.from_state is none) or (has_to and (trigger.to_state.state != trigger.from_state.state)) %}
-                {% set ev_t = (state_attr(trigger.entity_id, 'event_type') | default('', true)) if (has_to and trigger.entity_id.startswith('event.')) else '' %}
+                {% set ev_t = (triggered_event_type | default('', true)) | string | trim %}
                 {% set ev_is_chime = ('chime' in trigger.entity_id) or (ev_t in ['doorbell_chime', 'ring']) %}
                 {% set ev_is_person = (not ev_is_chime) and (ev_t in ['camera_person', 'camera_face']) %}
                 {% set ev_is_motion = (not ev_is_chime) and (not ev_is_person) and (ev_t == 'camera_motion') %}
@@ -1082,7 +1091,7 @@ actions:
           - variables:
               trig_ent: "{{ trigger.entity_id }}"
               entry: "{{ cam_map.get(trig_ent, {}) }}"
-              trig_ev_type: "{{ (state_attr(trig_ent, 'event_type') | default('', true)) if trig_ent.startswith('event.') else '' }}"
+              trig_ev_type: "{{ (triggered_event_type | default('', true)) | string | trim }}"
               is_chime: "{{ ('chime' in trig_ent) or ('visitor' in trig_ent) or (trig_ev_type in ['doorbell_chime', 'ring']) }}"
               is_general_motion_det: "{{ (not (is_chime | bool)) and ((trigger.id == 'general_motion') or (trig_ev_type == 'camera_motion')) }}"
               is_person_det: "{{ (not (is_chime | bool)) and (not (is_general_motion_det | bool)) }}"

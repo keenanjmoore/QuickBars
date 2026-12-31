@@ -29,7 +29,8 @@ const (
 	DefaultNestWHEPTimeout   = 12 * time.Second
 	DefaultNestFrameTimeout  = 6500 * time.Millisecond
 	DefaultFrameMaxAge       = 15 * time.Second
-	DefaultFrameTick         = 2000 * time.Millisecond
+	DefaultFrameMaxStale     = 120 * time.Second
+	DefaultFrameTick         = 1000 * time.Millisecond
 	DefaultRTSPReadDead      = 45 * time.Second
 	DefaultOPTIONSKeepalv    = 25 * time.Second
 )
@@ -55,6 +56,7 @@ type Config struct {
 	AnyTVAwake        func() bool
 	FrameInterval     time.Duration
 	FrameMaxAge       time.Duration
+	FrameMaxStale     time.Duration
 	Logger            *slog.Logger
 }
 
@@ -93,6 +95,7 @@ type Warmer struct {
 	anyTVAwake        func() bool
 	frameInterval     time.Duration
 	frameMaxAge       time.Duration
+	frameMaxStale     time.Duration
 	logger            *slog.Logger
 	frameClient       *http.Client
 	webrtcClient      *http.Client
@@ -136,6 +139,9 @@ func New(ctx context.Context, cfg Config) *Warmer {
 	if cfg.FrameMaxAge <= 0 {
 		cfg.FrameMaxAge = DefaultFrameMaxAge
 	}
+	if cfg.FrameMaxStale <= 0 {
+		cfg.FrameMaxStale = DefaultFrameMaxStale
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -147,6 +153,7 @@ func New(ctx context.Context, cfg Config) *Warmer {
 		anyTVAwake:        cfg.AnyTVAwake,
 		frameInterval:     cfg.FrameInterval,
 		frameMaxAge:       cfg.FrameMaxAge,
+		frameMaxStale:     cfg.FrameMaxStale,
 		logger:            cfg.Logger,
 		frameClient:       &http.Client{Timeout: 7500 * time.Millisecond},
 		webrtcClient:      &http.Client{Timeout: 15 * time.Second},
@@ -411,8 +418,15 @@ func (w *Warmer) SnapshotStats() Stats {
 // GetFrame returns a valid JPEG snapshot from the RAM cache (<2ms when fresh) or coalesces
 // concurrent misses into a single upstream go2rtc `/api/frame.jpeg?src=<stream>` request.
 func (w *Warmer) GetFrame(ctx context.Context, stream string) (data []byte, hit bool, err error) {
+	jpg, cacheStatus, err := w.GetFrameWithStatus(ctx, stream)
+	return jpg, cacheStatus == "HIT", err
+}
+
+// GetFrameWithStatus returns a valid JPEG snapshot with cache status `"HIT"`, `"MISS"`, or `"STALE"`
+// (serving a bounded stale cached frame when upstream transiently fails or rate-limits).
+func (w *Warmer) GetFrameWithStatus(ctx context.Context, stream string) (data []byte, cacheStatus string, err error) {
 	if !IsValidStreamName(stream) {
-		return nil, false, fmt.Errorf("invalid stream name %q", stream)
+		return nil, "MISS", fmt.Errorf("invalid stream name %q", stream)
 	}
 	mapped := resolveFrameCacheStream(stream)
 	if ctx == nil {
@@ -420,25 +434,33 @@ func (w *Warmer) GetFrame(ctx context.Context, stream string) (data []byte, hit 
 	}
 
 	now := time.Now()
+	var staleFallback []byte
 	w.mu.RLock()
-	if ent, ok := w.frames[mapped]; ok && now.Sub(ent.fetchedAt) <= w.frameMaxAge && IsValidJPEG(ent.data) {
-		cp := make([]byte, len(ent.data))
-		copy(cp, ent.data)
-		w.mu.RUnlock()
-		return cp, true, nil
-	}
-	if mapped != stream {
-		if ent, ok := w.frames[stream]; ok && now.Sub(ent.fetchedAt) <= w.frameMaxAge && IsValidJPEG(ent.data) {
-			cp := make([]byte, len(ent.data))
-			copy(cp, ent.data)
-			w.mu.RUnlock()
-			return cp, true, nil
+	for _, key := range []string{mapped, stream} {
+		if key == stream && mapped == stream {
+			continue
+		}
+		if ent, ok := w.frames[key]; ok && IsValidJPEG(ent.data) {
+			age := now.Sub(ent.fetchedAt)
+			if age <= w.frameMaxAge {
+				cp := make([]byte, len(ent.data))
+				copy(cp, ent.data)
+				w.mu.RUnlock()
+				return cp, "HIT", nil
+			}
+			if staleFallback == nil && w.frameMaxStale > 0 && age <= w.frameMaxStale {
+				staleFallback = make([]byte, len(ent.data))
+				copy(staleFallback, ent.data)
+			}
 		}
 	}
 	w.mu.RUnlock()
 
 	if strings.HasPrefix(mapped, "nest_") && w.isRateLimited(mapped) {
-		return nil, false, ErrRateLimited
+		if len(staleFallback) > 0 {
+			return staleFallback, "STALE", nil
+		}
+		return nil, "MISS", ErrRateLimited
 	}
 
 	w.mu.Lock()
@@ -450,13 +472,16 @@ func (w *Warmer) GetFrame(ctx context.Context, stream string) (data []byte, hit 
 		select {
 		case <-existing.done:
 			if existing.err != nil {
-				return nil, false, existing.err
+				if len(staleFallback) > 0 {
+					return staleFallback, "STALE", nil
+				}
+				return nil, "MISS", existing.err
 			}
 			cp := make([]byte, len(existing.data))
 			copy(cp, existing.data)
-			return cp, false, nil
+			return cp, "MISS", nil
 		case <-ctx.Done():
-			return nil, false, ctx.Err()
+			return nil, "MISS", ctx.Err()
 		}
 	}
 	call := &inflightFrame{done: make(chan struct{})}
@@ -475,11 +500,15 @@ func (w *Warmer) GetFrame(ctx context.Context, stream string) (data []byte, hit 
 	close(call.done)
 
 	if fetchErr != nil {
-		return nil, false, fetchErr
+		if len(staleFallback) > 0 {
+			w.logger.Debug("serving stale cached frame after upstream error", "stream", mapped, "err", fetchErr)
+			return staleFallback, "STALE", nil
+		}
+		return nil, "MISS", fetchErr
 	}
 	cp := make([]byte, len(jpegBytes))
 	copy(cp, jpegBytes)
-	return cp, false, nil
+	return cp, "MISS", nil
 }
 
 // ProxyWebRTC validates stream, maps `nest_*` -> `nest_*_raw` (and downgrades HEVC HD streams to

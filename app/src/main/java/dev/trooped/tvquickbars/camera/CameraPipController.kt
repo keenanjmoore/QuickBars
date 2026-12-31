@@ -1191,7 +1191,7 @@ class CameraPipController(
         if (instance.hasRevealedFirstFrame || !waitFade) {
             instance.countdownResetMs.value = System.currentTimeMillis()
             mainHandler.postDelayed(instance.hideRunnable, newTimeout * 1000L)
-            startFadeAnimatorIfNeeded(instance)
+            startFadeAnimatorIfNeeded(instance, preserveCurrentAlpha = true)
         } else {
             mainHandler.postDelayed(instance.hideRunnable, (newTimeout + 15L) * 1000L)
         }
@@ -1529,23 +1529,45 @@ class CameraPipController(
      * wall-clock `autoHideTimeout` seconds (`SystemClock.elapsedRealtime`), independent of Android's
      * global `ANIMATOR_DURATION_SCALE` setting.
      */
-    private fun startFadeAnimatorIfNeeded(instance: ActivePipInstance) {
+    private fun startFadeAnimatorIfNeeded(
+        instance: ActivePipInstance,
+        preserveCurrentAlpha: Boolean = false
+    ) {
         cancelFade(instance)
 
-        val startAlpha = instance.spec.opacity.coerceIn(0.15f, 1.0f)
-        val endAlpha = instance.spec.fadeEndOpacity ?: return
+        val fullStartAlpha = instance.spec.opacity.coerceIn(0.15f, 1.0f)
+        val endAlpha = instance.spec.fadeEndOpacity
         val timeoutSec = instance.spec.autoHideTimeout
-        if (instance.spec.isPinned || timeoutSec <= 0 || endAlpha >= startAlpha - 0.01f) {
-            instance.layoutParams.alpha = startAlpha
-            if (instance.view.isAttachedToWindow) {
-                runCatching { windowManager.updateViewLayout(instance.view, instance.layoutParams) }
+        if (endAlpha == null || instance.spec.isPinned || timeoutSec <= 0 || endAlpha >= fullStartAlpha - 0.01f) {
+            if (!preserveCurrentAlpha && abs(instance.layoutParams.alpha - fullStartAlpha) >= 0.01f) {
+                instance.layoutParams.alpha = fullStartAlpha
+                if (instance.view.isAttachedToWindow) {
+                    runCatching { windowManager.updateViewLayout(instance.view, instance.layoutParams) }
+                }
             }
             return
         }
 
-        instance.layoutParams.alpha = startAlpha
-        if (instance.view.isAttachedToWindow) {
-            runCatching { windowManager.updateViewLayout(instance.view, instance.layoutParams) }
+        val startAlpha = computeEffectiveFadeStartAlpha(
+            configuredOpacity = fullStartAlpha,
+            fadeEndOpacity = endAlpha,
+            currentWindowAlpha = instance.layoutParams.alpha,
+            preserveCurrentAlpha = preserveCurrentAlpha
+        )
+        if (abs(instance.layoutParams.alpha - startAlpha) >= 0.01f) {
+            instance.layoutParams.alpha = startAlpha
+            if (instance.view.isAttachedToWindow) {
+                runCatching { windowManager.updateViewLayout(instance.view, instance.layoutParams) }
+            }
+        }
+        if (startAlpha <= endAlpha + 0.01f) {
+            if (abs(instance.layoutParams.alpha - endAlpha) >= 0.01f) {
+                instance.layoutParams.alpha = endAlpha
+                if (instance.view.isAttachedToWindow) {
+                    runCatching { windowManager.updateViewLayout(instance.view, instance.layoutParams) }
+                }
+            }
+            return
         }
 
         val startElapsed = SystemClock.elapsedRealtime()
@@ -1740,6 +1762,21 @@ class CameraPipController(
             if (durationMs <= 0L) return endAlpha
             val frac = (elapsedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
             return startAlpha + (endAlpha - startAlpha) * frac
+        }
+
+        internal fun computeEffectiveFadeStartAlpha(
+            configuredOpacity: Float,
+            fadeEndOpacity: Float,
+            currentWindowAlpha: Float,
+            preserveCurrentAlpha: Boolean
+        ): Float {
+            val fullStart = configuredOpacity.coerceIn(0.15f, 1.0f)
+            val end = fadeEndOpacity.coerceIn(0.15f, fullStart)
+            return if (preserveCurrentAlpha) {
+                currentWindowAlpha.coerceIn(end, fullStart)
+            } else {
+                fullStart
+            }
         }
 
         internal fun computeInitialAlpha(

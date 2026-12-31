@@ -66,7 +66,8 @@ object AppUpdateManager {
         53 to "1.9.9",
         54 to "2.0.0",
         55 to "2.0.1",
-        56 to "2.0.2"
+        56 to "2.0.2",
+        57 to "2.0.3"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -164,6 +165,13 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            57 -> listOf(
+                ChangeItem(
+                    title = "Lossless HEVC ICE-TCP, Clean Off-UI Teardown & Smooth Hold-Fade",
+                    description = "Prefers lossless LAN ICE-TCP transport with UDP fallback for H.265 WebRTC feeds, waits for 4 stable decoded HEVC frames before crossfading off the cached JPEG snapshot to prevent startup green flashes, moves EglRenderer and SurfaceTexture disposal strictly after PeerConnection teardown off the UI thread, and keeps Hold-Until-Clear opacity continuity smooth without bouncing back to full opacity."
+                )
+            )
+
             56 -> listOf(
                 ChangeItem(
                     title = "Off-UI WebRTC Signaling, Single-Flight Snapshots & Resilient Fallbacks",

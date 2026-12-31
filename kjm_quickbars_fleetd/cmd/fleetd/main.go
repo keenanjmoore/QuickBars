@@ -21,7 +21,7 @@ import (
 	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/streamwarm"
 )
 
-const daemonVersion = "2.0.2"
+const daemonVersion = "2.0.3"
 
 type options struct {
 	ListenAddr    string               `json:"listen_addr"`
@@ -415,7 +415,7 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, warmer *streamwarm.Warm
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid stream name"})
 			return
 		}
-		jpg, hit, err := warmer.GetFrame(r.Context(), stream)
+		jpg, cacheStatus, err := warmer.GetFrameWithStatus(r.Context(), stream)
 		if err != nil {
 			if errors.Is(err, streamwarm.ErrRateLimited) {
 				writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": err.Error()})
@@ -424,11 +424,7 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, warmer *streamwarm.Warm
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		if hit {
-			w.Header().Set("X-Frame-Cache", "HIT")
-		} else {
-			w.Header().Set("X-Frame-Cache", "MISS")
-		}
+		w.Header().Set("X-Frame-Cache", cacheStatus)
 		w.Header().Set("Content-Type", "image/jpeg")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
