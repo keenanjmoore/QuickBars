@@ -175,8 +175,8 @@ fun CameraPipOverlay(
         Modifier
     }
 
-    var entered by remember(spec.slotKey, spec.entityId) { mutableStateOf(false) }
-    LaunchedEffect(spec.slotKey, spec.entityId) {
+    var entered by remember(spec.entityId) { mutableStateOf(false) }
+    LaunchedEffect(spec.entityId) {
         entered = true
     }
 

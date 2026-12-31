@@ -96,7 +96,11 @@ class CameraPipController(
     private val activeCodecsBySlot = ConcurrentHashMap<String, String>()
     private val recentErrors = ArrayDeque<String>(6)
     @Volatile private var lastPublishedActiveSlots: List<String>? = null
+    @Volatile private var lastPublishedActiveCodecs: Map<String, String>? = null
     private var showToastOnToggle: Boolean = true
+
+    private fun currentSlotForOwner(owner: ComposeViewLifecycleOwner): String? =
+        activeOverlays.entries.firstOrNull { it.value.lifecycleOwner === owner }?.key
 
     fun hasActivePips(): Boolean = activeOverlays.isNotEmpty()
 
@@ -184,7 +188,7 @@ class CameraPipController(
         }
     }
 
-    /** Moves the most recently opened PiP window cleanly to the next unoccupied screen corner and re-keys slot state. */
+    /** Moves the most recently opened PiP window to the next unoccupied corner, or swaps corners cleanly when full. */
     @MainThread
     fun cycleActivePipCorner(): Unit = runOnMain {
         val lastEntry = activeOverlays.entries.lastOrNull() ?: return@runOnMain
@@ -192,40 +196,84 @@ class CameraPipController(
         val instance = lastEntry.value
         val corners = listOf("TOP_RIGHT", "BOTTOM_RIGHT", "BOTTOM_LEFT", "TOP_LEFT")
         val curIdx = corners.indexOf(instance.spec.cornerPosition).coerceAtLeast(0)
-        val nextCorner = (1..corners.size)
+        val freeCorner = (1..corners.size)
             .map { corners[(curIdx + it) % corners.size] }
-            .firstOrNull { c -> activeOverlays.values.none { it.spec.cornerPosition == c } }
-            ?: corners[(curIdx + 1) % corners.size]
+            .firstOrNull { c ->
+                !activeOverlays.containsKey(c) && activeOverlays.values.none { it.spec.cornerPosition == c }
+            }
+        val nextCorner = freeCorner ?: corners[(curIdx + 1) % corners.size]
+        if (nextCorner == oldKey && instance.spec.cornerPosition == nextCorner) return@runOnMain
 
-        val lp = instance.layoutParams
-        if (!instance.spec.isFullscreen) {
-            lp.gravity = gravityForCorner(nextCorner)
+        val occupantEntry = activeOverlays.entries.firstOrNull {
+            it.key == nextCorner || it.value.spec.cornerPosition == nextCorner
         }
+        val occupant = occupantEntry?.value
+        val occupantKey = occupantEntry?.key
         try {
-            if (!instance.spec.isFullscreen && instance.view.isAttachedToWindow) {
-                windowManager.updateViewLayout(instance.view, lp)
-            }
-            if (oldKey != nextCorner && !activeOverlays.containsKey(nextCorner)) {
-                activeOverlays.remove(oldKey)
-                val codec = activeCodecsBySlot.remove(oldKey)
-                if (codec != null) activeCodecsBySlot[nextCorner] = codec
-                instance.slotKey = nextCorner
-                mainHandler.removeCallbacks(instance.hideRunnable)
-                val newHide = Runnable { hide(nextCorner) }
-                instance.hideRunnable = newHide
-                if (!instance.spec.isPinned && instance.spec.autoHideTimeout > 0) {
-                    mainHandler.postDelayed(newHide, instance.spec.autoHideTimeout * 1000L)
+            if (occupant != null && occupantKey != null && occupant !== instance) {
+                val occCorner = instance.spec.cornerPosition
+                if (!instance.spec.isFullscreen) {
+                    instance.layoutParams.gravity = gravityForCorner(nextCorner)
+                    if (instance.view.isAttachedToWindow) {
+                        windowManager.updateViewLayout(instance.view, instance.layoutParams)
+                    }
                 }
+                if (!occupant.spec.isFullscreen) {
+                    occupant.layoutParams.gravity = gravityForCorner(occCorner)
+                    if (occupant.view.isAttachedToWindow) {
+                        windowManager.updateViewLayout(occupant.view, occupant.layoutParams)
+                    }
+                }
+
+                val instCodec = activeCodecsBySlot.remove(oldKey)
+                val occCodec = activeCodecsBySlot.remove(occupantKey)
+                if (instCodec != null) activeCodecsBySlot[nextCorner] = instCodec
+                if (occCodec != null) activeCodecsBySlot[oldKey] = occCodec
+
+                instance.slotKey = nextCorner
+                occupant.slotKey = oldKey
                 instance.specState.value = instance.spec.copy(cornerPosition = nextCorner, slotKey = nextCorner)
-                activeOverlays[nextCorner] = instance
+                occupant.specState.value = occupant.spec.copy(cornerPosition = occCorner, slotKey = oldKey)
+
+                val reordered = LinkedHashMap<String, ActivePipInstance>(activeOverlays.size)
+                for ((k, v) in activeOverlays) {
+                    if (k != oldKey && k != occupantKey) {
+                        reordered[k] = v
+                    }
+                }
+                reordered[oldKey] = occupant
+                reordered[nextCorner] = instance
+                activeOverlays.clear()
+                activeOverlays.putAll(reordered)
+
+                if (instance.spec.isFullscreen) {
+                    showToast("Corner: ${nextCorner.replace('_', ' ')}")
+                }
+                syncActiveTelemetry()
+                Log.i(TAG, "CYCLE_CORNER from=$oldKey to=$nextCorner swapped=true fullscreen=${instance.spec.isFullscreen}")
             } else {
-                instance.specState.value = instance.spec.copy(cornerPosition = nextCorner)
+                if (!instance.spec.isFullscreen) {
+                    instance.layoutParams.gravity = gravityForCorner(nextCorner)
+                    if (instance.view.isAttachedToWindow) {
+                        windowManager.updateViewLayout(instance.view, instance.layoutParams)
+                    }
+                }
+                if (oldKey != nextCorner && !activeOverlays.containsKey(nextCorner)) {
+                    activeOverlays.remove(oldKey)
+                    val codec = activeCodecsBySlot.remove(oldKey)
+                    if (codec != null) activeCodecsBySlot[nextCorner] = codec
+                    instance.slotKey = nextCorner
+                    instance.specState.value = instance.spec.copy(cornerPosition = nextCorner, slotKey = nextCorner)
+                    activeOverlays[nextCorner] = instance
+                } else {
+                    instance.specState.value = instance.spec.copy(cornerPosition = nextCorner)
+                }
+                if (instance.spec.isFullscreen) {
+                    showToast("Corner: ${nextCorner.replace('_', ' ')}")
+                }
+                syncActiveTelemetry()
+                Log.i(TAG, "CYCLE_CORNER from=$oldKey to=$nextCorner swapped=false fullscreen=${instance.spec.isFullscreen}")
             }
-            if (instance.spec.isFullscreen) {
-                showToast("Corner: ${nextCorner.replace('_', ' ')}")
-            }
-            syncActiveTelemetry()
-            Log.i(TAG, "CYCLE_CORNER from=$oldKey to=$nextCorner fullscreen=${instance.spec.isFullscreen}")
         } catch (t: Throwable) {
             Log.w(TAG, "cycleActivePipCorner failed: ${t.message}")
         }
@@ -464,7 +512,26 @@ class CameraPipController(
             return
         }
 
-        val layout = req.layout ?: if (subSpecs.size == 2) "side_by_side" else "grid"
+        val maxGroupStreams = computeEffectiveMaxSlots()
+        if (subSpecs.size > maxGroupStreams) {
+            Log.w(TAG, "Capping group streams from ${subSpecs.size} to effective maxSlots ($maxGroupStreams)")
+            subSpecs.subList(maxGroupStreams, subSpecs.size).clear()
+        }
+        if (subSpecs.size == 1) {
+            val singleReq = req.copy(
+                cameras = null,
+                layout = null,
+                muteAudio = req.muteAudio ?: subRequests.first().muteAudio
+            )
+            showSingleSpec(subSpecs.first(), singleReq)
+            return
+        }
+        val reqLayout = req.layout
+        val layout = if (subSpecs.size == 2 && (reqLayout == null || reqLayout.equals("grid", ignoreCase = true) || reqLayout.equals("auto", ignoreCase = true))) {
+            "side_by_side"
+        } else {
+            reqLayout ?: if (subSpecs.size == 2) "side_by_side" else "grid"
+        }
         val defaultCorner = "TOP_RIGHT"
         val corner = mapCornerOverride(req.position) ?: defaultCorner
         val slotKey = req.slot ?: corner
@@ -501,7 +568,7 @@ class CameraPipController(
         }
         val onRetrigger = req.onRetrigger ?: if (req.action.equals("toggle", true)) "toggle" else "extend"
         BackgroundHaConnectionManager.setLastCameraTitle(groupSpec.title)
-        show(groupSpec, onRetrigger = onRetrigger)
+        show(groupSpec, onRetrigger = onRetrigger, allowMultiple = req.allowMultiple)
     }
 
     /** Handles standard single camera requests. */
@@ -588,7 +655,7 @@ class CameraPipController(
         BackgroundHaConnectionManager.setLastCameraTitle(finalSpec.title)
         val initAlpha = computeInitialAlpha(finalSpec.opacity, finalSpec.fadeEndOpacity, finalSpec.isPinned, finalSpec.autoHideTimeout)
         Log.i(TAG, "OPEN_PIP slot=$targetSlot corner=$corner entity=${finalSpec.entityId} alpha=${finalSpec.opacity} initAlpha=$initAlpha activeCount=${activeOverlays.size + if (existingSlot == null && !activeOverlays.containsKey(targetSlot)) 1 else 0}")
-        show(finalSpec, onRetrigger = onRetrigger)
+        show(finalSpec, onRetrigger = onRetrigger, allowMultiple = req.allowMultiple)
     }
 
     /** Finds an available corner slot, avoiding bottom corners first when [subtitleSafe] is active. */
@@ -618,19 +685,30 @@ class CameraPipController(
     }
 
     @MainThread
-    fun show(spec: CameraPipSpec, onRetrigger: String = "toggle"): Unit = runOnMain {
+    fun show(spec: CameraPipSpec, onRetrigger: String = "toggle", allowMultiple: Boolean = true): Unit = runOnMain {
         if (!Settings.canDrawOverlays(context)) {
             showToast("Overlay permission required")
             return@runOnMain
         }
 
         val slotKey = spec.slotKey
+        var closedOtherSlots = false
+        if (!allowMultiple) {
+            val otherKeys = activeOverlays.keys.filter { it != slotKey }
+            for (otherKey in otherKeys) {
+                teardownOverlay(otherKey, publishTelemetry = false)
+                closedOtherSlots = true
+            }
+        }
 
         val existing = activeOverlays[slotKey]
         if (existing != null) {
             if (existing.spec.entityId == spec.entityId) {
                 when (onRetrigger.lowercase()) {
-                    "ignore" -> return@runOnMain
+                    "ignore" -> {
+                        if (closedOtherSlots) syncActiveTelemetry()
+                        return@runOnMain
+                    }
                     "extend" -> {
                         mainHandler.removeCallbacks(existing.hideRunnable)
                         val newTimeout = spec.autoHideTimeout
@@ -659,17 +737,18 @@ class CameraPipController(
                         } else if (newTimeout > 0) {
                             mainHandler.postDelayed(existing.hideRunnable, (newTimeout + 15L) * 1000L)
                         }
+                        if (closedOtherSlots) syncActiveTelemetry()
                         Log.d(TAG, "Extended active PiP countdown in slot $slotKey to ${newTimeout}s (revealed=${existing.hasRevealedFirstFrame})")
                         return@runOnMain
                     }
-                    "restart" -> hide(slotKey)
+                    "restart" -> teardownOverlay(slotKey, publishTelemetry = false)
                     else -> {
-                        hide(slotKey)
+                        teardownOverlay(slotKey, publishTelemetry = true)
                         return@runOnMain
                     }
                 }
             } else {
-                hide(slotKey)
+                teardownOverlay(slotKey, publishTelemetry = false)
             }
         }
 
@@ -678,7 +757,7 @@ class CameraPipController(
         while (activeOverlays.size >= maxSlots) {
             val oldestKey = activeOverlays.keys.firstOrNull() ?: break
             Log.w(TAG, "Reached effective maxSlots ($maxSlots); recycling oldest slot: $oldestKey")
-            hide(oldestKey)
+            teardownOverlay(oldestKey, publishTelemetry = false)
         }
 
         val lifecycleOwner = ComposeViewLifecycleOwner()
@@ -693,11 +772,11 @@ class CameraPipController(
             prefetchSnapshotWithFallbackAsync(spec.fastSnapshotUrl, spec.snapshotUrl, spec.authToken)
         }
 
-        val hideRunnable = Runnable { hide(slotKey) }
+        val hideRunnable = Runnable { currentSlotForOwner(lifecycleOwner)?.let { hide(it) } }
         val countdownResetMs = mutableStateOf(System.currentTimeMillis())
         val specState = mutableStateOf(spec)
         val resumeFrameCallback = Choreographer.FrameCallback {
-            if (activeOverlays[slotKey]?.lifecycleOwner === lifecycleOwner) {
+            if (currentSlotForOwner(lifecycleOwner) != null) {
                 lifecycleOwner.resume()
             }
         }
@@ -712,7 +791,7 @@ class CameraPipController(
             if (spec.actions.isNotEmpty()) {
                 setOnKeyListener { _, keyCode, ev ->
                     if (ev.action == KeyEvent.ACTION_UP && keyCode == KeyEvent.KEYCODE_BACK) {
-                        hide(slotKey)
+                        currentSlotForOwner(lifecycleOwner)?.let { hide(it) }
                         true
                     } else false
                 }
@@ -739,7 +818,7 @@ class CameraPipController(
                                         spec = curSpec,
                                         countdownResetKey = countdownResetMs.value,
                                         openedAtElapsedMs = openedAtElapsedMs,
-                                        onClose = { hide(slotKey) },
+                                        onClose = { currentSlotForOwner(lifecycleOwner)?.let { hide(it) } },
                                         onActionClick = { act ->
                                             val snapCam = curSpec.snapshotUrl
                                                 ?.substringAfter("/api/camera_proxy/", "")
@@ -756,23 +835,28 @@ class CameraPipController(
                                             if (act.id.equals("dismiss", ignoreCase = true) ||
                                                 act.id.equals("snooze_15m", ignoreCase = true)
                                             ) {
-                                                hide(slotKey)
+                                                currentSlotForOwner(lifecycleOwner)?.let { hide(it) }
                                             }
                                         },
                                         onCodecActive = { codec ->
                                             if (!codec.isNullOrBlank()) {
-                                                activeCodecsBySlot[slotKey] = codec
-                                                HAStateStore.setActivePipCodecs(HashMap(activeCodecsBySlot), hostKey)
+                                                runOnMain {
+                                                    val curSlot = currentSlotForOwner(lifecycleOwner)
+                                                    if (curSlot != null && activeCodecsBySlot[curSlot] != codec) {
+                                                        activeCodecsBySlot[curSlot] = codec
+                                                        syncActiveTelemetry()
+                                                    }
+                                                }
                                             }
                                         },
                                         onSnapshotReady = {
-                                            handleSnapshotReady(slotKey)
+                                            currentSlotForOwner(lifecycleOwner)?.let { handleSnapshotReady(it) }
                                         },
                                         onFirstFrameMs = { ttff ->
-                                            handleFirstFrameLoaded(slotKey, ttff)
+                                            currentSlotForOwner(lifecycleOwner)?.let { handleFirstFrameLoaded(it, ttff) }
                                         },
                                         onPlaybackError = { err ->
-                                            recordError(slotKey, err)
+                                            currentSlotForOwner(lifecycleOwner)?.let { recordError(it, err) }
                                         }
                                     )
                                 }
@@ -953,16 +1037,18 @@ class CameraPipController(
             .filter { it.value.spec.autoCloseOnSleep }
             .map { it.key }
         for (key in keysToClose) {
-            teardownOverlay(key)
+            teardownOverlay(key, publishTelemetry = false)
         }
+        if (keysToClose.isNotEmpty()) syncActiveTelemetry()
     }
 
     @MainThread
     fun hideAll(): Unit = runOnMain {
         val keys = activeOverlays.keys.toList()
         for (key in keys) {
-            teardownOverlay(key)
+            teardownOverlay(key, publishTelemetry = false)
         }
+        if (keys.isNotEmpty()) syncActiveTelemetry()
     }
 
     private fun prefetchSnapshotWithFallbackAsync(
@@ -1020,12 +1106,13 @@ class CameraPipController(
         HAStateStore.setActivePipIds(activeIds, hostKey)
         HAStateStore.setActivePipSlots(activeSlots, hostKey)
         HAStateStore.setActivePipCodecs(codecsSnap, hostKey)
-        if (activeSlots == lastPublishedActiveSlots) return
+        if (activeSlots == lastPublishedActiveSlots && codecsSnap == lastPublishedActiveCodecs) return
         lastPublishedActiveSlots = activeSlots
+        lastPublishedActiveCodecs = codecsSnap
         BackgroundHaConnectionManager.publishTelemetryNow(context, trigger = "pip_change")
     }
 
-    private fun teardownOverlay(slotKey: String) {
+    private fun teardownOverlay(slotKey: String, publishTelemetry: Boolean = true) {
         val instance = activeOverlays.remove(slotKey) ?: return
         activeCodecsBySlot.remove(slotKey)
         cancelFade(instance)
@@ -1050,7 +1137,7 @@ class CameraPipController(
             }
         }
         try { owner.destroy() } catch (_: Throwable) {}
-        syncActiveTelemetry()
+        if (publishTelemetry) syncActiveTelemetry()
     }
 
     @MainThread

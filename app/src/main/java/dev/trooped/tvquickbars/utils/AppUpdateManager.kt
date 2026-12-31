@@ -60,7 +60,8 @@ object AppUpdateManager {
         47 to "1.9.2",
         48 to "1.9.3",
         49 to "1.9.5",
-        50 to "1.9.6"
+        50 to "1.9.6",
+        51 to "1.9.7"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -158,6 +159,13 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            51 -> listOf(
+                ChangeItem(
+                    title = "Allow-Multiple Enforcement, Corner Swap & Telemetry Sync",
+                    description = "Closes other active PiPs when allow_multiple is false across single and group views, caps combined group streams to device hardware limits on 2 GB TVs, cleanly swaps corners without reconnecting streams when all four corners are full, and batches replacement/close teardown telemetry atomically."
+                )
+            )
+
             50 -> listOf(
                 ChangeItem(
                     title = "Burst Eviction Crash Fix & WebSocket Serialization",

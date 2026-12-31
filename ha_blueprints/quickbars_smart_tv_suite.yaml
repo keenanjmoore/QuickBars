@@ -1,7 +1,7 @@
 blueprint:
-  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.9.3)"
+  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.9.7)"
   description: >
-    All-in-one kjm Quickbars v1.9.3 Smart TV automation blueprint unifying motion & doorbell camera WebRTC/RTSP/HA-proxy
+    All-in-one kjm Quickbars v1.9.7 Smart TV automation blueprint unifying motion & doorbell camera WebRTC/RTSP/HA-proxy
     PiP pop-ups, snapshot-first frame preloading, non-overlapping corner collision resolution, 2-Cam Split Dock
     & Auto Quad View, awake-only targeting (with Sabrina Google TV fleet support), detection-class accent borders,
     cross-sensor dedup, night/cinema ambient opacity dimming, Guest Privacy Mode, full HUD styling,
@@ -990,7 +990,7 @@ actions:
                           {%- set all_t = s.attributes.get('all_event_types', []) or [] -%}
                           {%- set relevant_ev = (ev_t in ['camera_person', 'camera_face', 'doorbell_chime', 'ring'])
                                                 or ('person' in all_t) or ('doorbell' in all_t) -%}
-                          {%- if relevant_ev and ev_ts > 0 and ((as_timestamp(now()) - ev_ts) >= 0) and ((as_timestamp(now()) - ev_ts) < ev_window) -%}
+                          {%- if relevant_ev and ev_ts > 0 and ((as_timestamp(now()) - ev_ts) >= -5) and ((as_timestamp(now()) - ev_ts) < ev_window) -%}
                             {%- set ns.dup = true -%}
                           {%- endif -%}
                         {%- elif (s.state == 'on') and ((as_timestamp(now()) - as_timestamp(s.last_changed, 0)) < ev_window) -%}
@@ -1150,8 +1150,8 @@ actions:
                     value_template: "{{ use_auto_quad }}"
                 sequence:
                   - variables:
-                      quad_grid_targets: "{{ target_app_ids | reject('in', ['SABRTV01']) | list }}"
-                      quad_mosaic_targets: "{{ target_app_ids | select('in', ['SABRTV01']) | list }}"
+                      quad_grid_targets: "{{ target_app_ids | reject('in', ['SABRTV01', '3NNZ59AM']) | list }}"
+                      quad_mosaic_targets: "{{ target_app_ids | select('in', ['SABRTV01', '3NNZ59AM']) | list }}"
                       quad_grid_cams:
                         - rtsp_url: "rtsp://{{ go2rtc_host }}/front_door"
                           snapshot_entity: "camera.front_door_bell_fluent"
