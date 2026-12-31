@@ -45,6 +45,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.trooped.tvquickbars.utils.SharedHttpClients
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -104,6 +105,14 @@ internal object WebRtcEngine {
     val releaseExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "QuickBars-WebRTC-Release").apply { isDaemon = true }
     }
+
+    val signalingExecutor = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "QuickBars-WebRTC-Sig").apply { isDaemon = true }
+    }
+
+    val signalingDispatcher = signalingExecutor.asCoroutineDispatcher()
+
+    fun eglBaseOrNull(): EglBase? = if (initialized) eglBase else null
 
     val whepHttpClient by lazy {
         SharedHttpClients.base.newBuilder()
@@ -338,11 +347,14 @@ internal fun CameraWebRtcView(
     val context = LocalContext.current
     val tag = "CameraWebRtcView"
 
-    var isFirstFrameRendered by remember(webrtcUrl) { mutableStateOf(false) }
-    var negotiatedCodec by remember(webrtcUrl) { mutableStateOf("webrtc:h264") }
+    var activeWebrtcUrl by remember(webrtcUrl) { mutableStateOf(webrtcUrl) }
+    var triedH264WebRtcRetry by remember(webrtcUrl) { mutableStateOf(false) }
+
+    var isFirstFrameRendered by remember(activeWebrtcUrl) { mutableStateOf(false) }
+    var negotiatedCodec by remember(activeWebrtcUrl) { mutableStateOf("webrtc:h264") }
     var snapshotBmp by remember(fastSnapshotUrl, snapshotUrl) { mutableStateOf<Bitmap?>(null) }
-    var videoW by remember(webrtcUrl) { mutableStateOf(0) }
-    var videoH by remember(webrtcUrl) { mutableStateOf(0) }
+    var videoW by remember(activeWebrtcUrl) { mutableStateOf(0) }
+    var videoH by remember(activeWebrtcUrl) { mutableStateOf(0) }
 
     val latestOnFallback by rememberUpdatedState(onFallback)
     val latestOnCodecActive by rememberUpdatedState(onCodecActive)
@@ -350,30 +362,35 @@ internal fun CameraWebRtcView(
     val latestOnFirstFrame by rememberUpdatedState(onFirstFrameMs)
     val latestOnError by rememberUpdatedState(onPlaybackError)
 
-    val isNestStream = remember(webrtcUrl, rtspFallbackUrl) {
-        webrtcUrl.contains("nest_", ignoreCase = true) ||
+    val isNestStream = remember(activeWebrtcUrl, rtspFallbackUrl) {
+        activeWebrtcUrl.contains("nest_", ignoreCase = true) ||
             rtspFallbackUrl.contains("/nest_", ignoreCase = true)
     }
 
-    val initPair = remember(context) {
-        runCatching { WebRtcEngine.ensureInitialized(context) }
-            .onFailure { Log.e(tag, "WebRTC init failed: ${it.message}", it) }
-            .getOrNull()
-    }
-    val eglBase = initPair?.first
-    val factory = initPair?.second
-    val textureView = remember(webrtcUrl) { WebRtcTextureView(context) }
-    val trackLock = remember(webrtcUrl) { Any() }
-    val attachedVideoTrackRef = remember(webrtcUrl) { VideoTrackRef() }
-    val fallbackTriggered = remember(webrtcUrl) { AtomicBoolean(false) }
-    val disposed = remember(webrtcUrl, config.muteAudio) { AtomicBoolean(false) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val textureView = remember(activeWebrtcUrl) { WebRtcTextureView(context) }
+    val trackLock = remember(activeWebrtcUrl, config.muteAudio) { Any() }
+    val attachedVideoTrackRef = remember(activeWebrtcUrl, config.muteAudio) { VideoTrackRef() }
+    val fallbackTriggered = remember(activeWebrtcUrl, config.muteAudio) { AtomicBoolean(false) }
+    val disposed = remember(activeWebrtcUrl, config.muteAudio) { AtomicBoolean(false) }
 
     fun triggerFallback(immediateMjpeg: Boolean, reason: String) {
-        if (disposed.get()) return
-        if (fallbackTriggered.compareAndSet(false, true)) {
-            Log.w(tag, "FALLBACK url=$webrtcUrl immediateMjpeg=$immediateMjpeg reason=$reason")
-            latestOnError(reason)
-            latestOnFallback(immediateMjpeg)
+        mainHandler.post {
+            if (disposed.get()) return@post
+            if (fallbackTriggered.compareAndSet(false, true)) {
+                if (!triedH264WebRtcRetry && !immediateMjpeg) {
+                    val h264Retry = mapWebRtcUrlToH264Retry(activeWebrtcUrl)
+                    if (h264Retry != null) {
+                        Log.w(tag, "RETRY_WEBRTC_H264 from=$activeWebrtcUrl to=$h264Retry reason=$reason")
+                        triedH264WebRtcRetry = true
+                        activeWebrtcUrl = h264Retry
+                        return@post
+                    }
+                }
+                Log.w(tag, "FALLBACK url=$activeWebrtcUrl immediateMjpeg=$immediateMjpeg reason=$reason")
+                latestOnError(reason)
+                latestOnFallback(immediateMjpeg)
+            }
         }
     }
 
@@ -428,7 +445,7 @@ internal fun CameraWebRtcView(
     }
 
     // Wire TextureView callbacks (EGL surface + renderer release happen cleanly in AndroidView.onRelease)
-    DisposableEffect(webrtcUrl) {
+    DisposableEffect(activeWebrtcUrl) {
         textureView.onVideoSizeChanged = { w, h ->
             videoW = w
             videoH = h
@@ -439,7 +456,7 @@ internal fun CameraWebRtcView(
                 latestOnCodecActive(negotiatedCodec)
                 val ttff = (SystemClock.elapsedRealtime() - openedAtElapsedMs).coerceAtLeast(1L)
                 latestOnFirstFrame(ttff)
-                Log.i(tag, "WEBRTC_FIRST_FRAME url=$webrtcUrl codec=$negotiatedCodec size=${videoW}x${videoH} ttffMs=$ttff")
+                Log.i(tag, "WEBRTC_FIRST_FRAME url=$activeWebrtcUrl codec=$negotiatedCodec size=${videoW}x${videoH} ttffMs=$ttff")
             }
         }
 
@@ -449,7 +466,7 @@ internal fun CameraWebRtcView(
         }
     }
 
-    val pcHandle = remember(webrtcUrl, config.muteAudio) {
+    val pcHandle = remember(activeWebrtcUrl, config.muteAudio) {
         SafePeerConnectionHandle<PeerConnection> { pc ->
             runCatching { pc.close() }
             runCatching { pc.dispose() }
@@ -457,7 +474,7 @@ internal fun CameraWebRtcView(
     }
 
     // Registered BEFORE LaunchedEffect so LIFO teardown cancels coroutines before native disposal.
-    DisposableEffect(webrtcUrl, config.muteAudio) {
+    DisposableEffect(activeWebrtcUrl, config.muteAudio) {
         onDispose {
             disposed.set(true)
             val vt = synchronized(trackLock) {
@@ -472,19 +489,22 @@ internal fun CameraWebRtcView(
         }
     }
 
-    LaunchedEffect(webrtcUrl, config.muteAudio) {
+    LaunchedEffect(activeWebrtcUrl, config.muteAudio) {
+        if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
+
+        val initPair = withContext(WebRtcEngine.signalingDispatcher) {
+            runCatching { WebRtcEngine.ensureInitialized(context) }
+                .onFailure { Log.e(tag, "WebRTC init failed: ${it.message}", it) }
+                .getOrNull()
+        }
+        val eglBase = initPair?.first
+        val factory = initPair?.second
         if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
         if (eglBase == null || factory == null) {
             triggerFallback(immediateMjpeg = false, reason = "WEBRTC_INIT_ERROR")
             return@LaunchedEffect
         }
-        val iceComplete = CompletableDeferred<Unit>()
-        val lanUdpReady = CompletableDeferred<Unit>()
-
-        val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
-            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
-        }
+        textureView.attach(eglBase.eglBaseContext)
 
         fun attachTrackIfVideo(track: MediaStreamTrack?) {
             if (disposed.get() || pcHandle.isDisposed) return
@@ -504,126 +524,139 @@ internal fun CameraWebRtcView(
             }
         }
 
-        val pc = factory.createPeerConnection(
-            rtcConfig,
-            object : PeerConnection.Observer {
-                override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
+        val parsedAnswer = withContext(WebRtcEngine.signalingDispatcher) {
+            val iceComplete = CompletableDeferred<Unit>()
+            val lanUdpReady = CompletableDeferred<Unit>()
 
-                override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
-                    if (disposed.get() || pcHandle.isDisposed) return
-                    if (newState == PeerConnection.IceConnectionState.FAILED) {
-                        triggerFallback(immediateMjpeg = false, reason = "ICE_FAILED")
-                    } else if (newState == PeerConnection.IceConnectionState.CLOSED && !isFirstFrameRendered) {
-                        triggerFallback(immediateMjpeg = false, reason = "ICE_CLOSED")
-                    }
-                }
+            val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+            }
 
-                override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+            val pc = factory.createPeerConnection(
+                rtcConfig,
+                object : PeerConnection.Observer {
+                    override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
 
-                override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) {
-                    if (newState == PeerConnection.IceGatheringState.COMPLETE) {
-                        iceComplete.complete(Unit)
-                    }
-                }
-
-                override fun onIceCandidate(candidate: IceCandidate?) {
-                    if (candidate != null) {
-                        val sdp = candidate.sdp
-                        if (sdp.contains(" udp ", ignoreCase = true) &&
-                            !sdp.contains(" 127.0.0.1 ") &&
-                            !sdp.contains("::")
-                        ) {
-                            lanUdpReady.complete(Unit)
+                    override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+                        if (disposed.get() || pcHandle.isDisposed) return
+                        if (newState == PeerConnection.IceConnectionState.FAILED) {
+                            triggerFallback(immediateMjpeg = false, reason = "ICE_FAILED")
+                        } else if (newState == PeerConnection.IceConnectionState.CLOSED && !isFirstFrameRendered) {
+                            triggerFallback(immediateMjpeg = false, reason = "ICE_CLOSED")
                         }
                     }
+
+                    override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+
+                    override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) {
+                        if (newState == PeerConnection.IceGatheringState.COMPLETE) {
+                            iceComplete.complete(Unit)
+                        }
+                    }
+
+                    override fun onIceCandidate(candidate: IceCandidate?) {
+                        if (candidate != null) {
+                            val sdp = candidate.sdp
+                            if (sdp.contains(" udp ", ignoreCase = true) &&
+                                !sdp.contains(" 127.0.0.1 ") &&
+                                !sdp.contains("::")
+                            ) {
+                                lanUdpReady.complete(Unit)
+                            }
+                        }
+                    }
+
+                    override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
+
+                    override fun onAddStream(stream: MediaStream?) {
+                        stream?.videoTracks?.firstOrNull()?.let { attachTrackIfVideo(it) }
+                    }
+
+                    override fun onRemoveStream(stream: MediaStream?) = Unit
+
+                    override fun onDataChannel(dataChannel: DataChannel?) = Unit
+
+                    override fun onRenegotiationNeeded() = Unit
+
+                    override fun onTrack(transceiver: RtpTransceiver?) {
+                        attachTrackIfVideo(transceiver?.receiver?.track())
+                    }
                 }
-
-                override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
-
-                override fun onAddStream(stream: MediaStream?) {
-                    stream?.videoTracks?.firstOrNull()?.let { attachTrackIfVideo(it) }
-                }
-
-                override fun onRemoveStream(stream: MediaStream?) = Unit
-
-                override fun onDataChannel(dataChannel: DataChannel?) = Unit
-
-                override fun onRenegotiationNeeded() = Unit
-
-                override fun onTrack(transceiver: RtpTransceiver?) {
-                    attachTrackIfVideo(transceiver?.receiver?.track())
-                }
-            }
-        )
-
-        if (pc == null) {
-            triggerFallback(immediateMjpeg = false, reason = "PEER_CONNECTION_NULL")
-            return@LaunchedEffect
-        }
-        if (!pcHandle.attachOrRelease(pc, WebRtcEngine.releaseExecutor)) {
-            return@LaunchedEffect
-        }
-
-        val recvOnly = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
-        val videoTransceiver = pcHandle.withActive { curPc ->
-            val vTx = curPc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, recvOnly)
-            applyHardwareCodecPreferences(factory, vTx, preferH265 = preferH265ForUrl(webrtcUrl))
-            if (!config.muteAudio) {
-                curPc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, recvOnly)
-            }
-            vTx
-        } ?: return@LaunchedEffect
-        attachTrackIfVideo(videoTransceiver?.receiver?.track())
-
-        val offer = createOfferSuspend(pcHandle)
-        if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
-        if (offer == null) {
-            triggerFallback(immediateMjpeg = false, reason = "CREATE_OFFER_FAILED")
-            return@LaunchedEffect
-        }
-
-        val setLocalErr = setLocalDescriptionSuspend(pcHandle, offer)
-        if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
-        if (setLocalErr != null) {
-            triggerFallback(immediateMjpeg = false, reason = "SET_LOCAL_SDP: $setLocalErr")
-            return@LaunchedEffect
-        }
-
-        // Fast-path ICE gathering: stop waiting as soon as first non-loopback IPv4 UDP LAN host candidate is ready.
-        withTimeoutOrNull(120L) {
-            lanUdpReady.await()
-        }
-
-        if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
-        val localOfferSdp = pcHandle.withActive { it.localDescription?.description ?: offer.description }
-            ?: return@LaunchedEffect
-        val whepResp = postWhepOffer(webrtcUrl, localOfferSdp, disposed)
-        if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
-        if (whepResp.answerSdp.isNullOrBlank()) {
-            val isClientOrGatewayErr = whepResp.statusCode in 400..499 || whepResp.statusCode == 502
-            val hasRtspFallback = rtspFallbackUrl.startsWith("rtsp://", ignoreCase = true)
-            val fastMjpeg = isNestStream && !hasRtspFallback && canFallbackToMjpeg && isClientOrGatewayErr
-            triggerFallback(
-                immediateMjpeg = fastMjpeg,
-                reason = whepResp.error ?: "WHEP HTTP ${whepResp.statusCode}"
             )
-            return@LaunchedEffect
-        }
 
-        negotiatedCodec = parseNegotiatedVideoCodecFromSdp(whepResp.answerSdp)
+            if (pc == null) {
+                triggerFallback(immediateMjpeg = false, reason = "PEER_CONNECTION_NULL")
+                return@withContext null
+            }
+            if (!pcHandle.attachOrRelease(pc, WebRtcEngine.releaseExecutor)) {
+                return@withContext null
+            }
+
+            val recvOnly = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
+            val videoTransceiver = pcHandle.withActive { curPc ->
+                val vTx = curPc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, recvOnly)
+                applyHardwareCodecPreferences(factory, vTx, preferH265 = preferH265ForUrl(activeWebrtcUrl))
+                if (!config.muteAudio) {
+                    curPc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, recvOnly)
+                }
+                vTx
+            } ?: return@withContext null
+            attachTrackIfVideo(videoTransceiver?.receiver?.track())
+
+            val offer = createOfferSuspend(pcHandle)
+            if (disposed.get() || pcHandle.isDisposed) return@withContext null
+            if (offer == null) {
+                triggerFallback(immediateMjpeg = false, reason = "CREATE_OFFER_FAILED")
+                return@withContext null
+            }
+
+            val setLocalErr = setLocalDescriptionSuspend(pcHandle, offer)
+            if (disposed.get() || pcHandle.isDisposed) return@withContext null
+            if (setLocalErr != null) {
+                triggerFallback(immediateMjpeg = false, reason = "SET_LOCAL_SDP: $setLocalErr")
+                return@withContext null
+            }
+
+            withTimeoutOrNull(120L) {
+                lanUdpReady.await()
+            }
+
+            if (disposed.get() || pcHandle.isDisposed) return@withContext null
+            val localOfferSdp = pcHandle.withActive { it.localDescription?.description ?: offer.description }
+                ?: return@withContext null
+            val whepResp = postWhepOffer(activeWebrtcUrl, localOfferSdp, disposed)
+            if (disposed.get() || pcHandle.isDisposed) return@withContext null
+            if (whepResp.answerSdp.isNullOrBlank()) {
+                val isClientOrGatewayErr = whepResp.statusCode in 400..499 || whepResp.statusCode == 502
+                val hasRtspFallback = rtspFallbackUrl.startsWith("rtsp://", ignoreCase = true)
+                val fastMjpeg = isNestStream && !hasRtspFallback && canFallbackToMjpeg && isClientOrGatewayErr
+                triggerFallback(
+                    immediateMjpeg = fastMjpeg,
+                    reason = whepResp.error ?: "WHEP HTTP ${whepResp.statusCode}"
+                )
+                return@withContext null
+            }
+            whepResp.answerSdp
+        } ?: return@LaunchedEffect
+
+        if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
+        negotiatedCodec = parseNegotiatedVideoCodecFromSdp(parsedAnswer)
         if (isFirstFrameRendered) {
             latestOnCodecActive(negotiatedCodec)
         }
 
-        val setRemoteErr = setRemoteDescriptionSuspend(
-            pcHandle,
-            SessionDescription(SessionDescription.Type.ANSWER, whepResp.answerSdp)
-        )
+        val setRemoteErr = withContext(WebRtcEngine.signalingDispatcher) {
+            setRemoteDescriptionSuspend(
+                pcHandle,
+                SessionDescription(SessionDescription.Type.ANSWER, parsedAnswer)
+            )
+        }
         if (disposed.get() || pcHandle.isDisposed) return@LaunchedEffect
         if (setRemoteErr != null) {
             Log.w(
                 tag,
-                "SET_REMOTE_SDP failed ($setRemoteErr) len=${whepResp.answerSdp.length} endsCrlf=${whepResp.answerSdp.endsWith("\r\n")} head=${whepResp.answerSdp.take(160).replace("\r\n", "|")}"
+                "SET_REMOTE_SDP failed ($setRemoteErr) len=${parsedAnswer.length} endsCrlf=${parsedAnswer.endsWith("\r\n")} head=${parsedAnswer.take(160).replace("\r\n", "|")}"
             )
             triggerFallback(immediateMjpeg = false, reason = "SET_REMOTE_SDP: $setRemoteErr")
             return@LaunchedEffect
@@ -652,17 +685,19 @@ internal fun CameraWebRtcView(
     }
 
     Box(modifier = modifier.background(Color.Black), contentAlignment = Alignment.Center) {
-        AndroidView(
-            factory = {
-                textureView.apply {
-                    eglBase?.let { attach(it.eglBaseContext) }
-                }
-            },
-            onRelease = { view ->
-                view.releaseRenderer()
-            },
-            modifier = surfaceMod
-        )
+        key(activeWebrtcUrl) {
+            AndroidView(
+                factory = {
+                    textureView.apply {
+                        WebRtcEngine.eglBaseOrNull()?.let { attach(it.eglBaseContext) }
+                    }
+                },
+                onRelease = { view ->
+                    view.releaseRenderer()
+                },
+                modifier = surfaceMod
+            )
+        }
 
         if (snapshotBmp != null && snapshotAlpha > 0.01f) {
             Image(
@@ -860,6 +895,25 @@ internal fun preferH265ForUrl(webrtcUrl: String): Boolean {
         lower.contains("_4k") ||
         lower.contains("_main") ||
         lower.contains("codec=h265")
+}
+
+private val WEBRTC_H264_RETRY_STREAMS = mapOf(
+    "porch_zoom_hd" to "porch_zoom",
+    "porch_wide_4k" to "porch_wide",
+    "grill_zoom_hd" to "grill_zoom",
+    "grill_wide_4k" to "grill_wide"
+)
+
+internal fun mapWebRtcUrlToH264Retry(webrtcUrl: String): String? {
+    for ((hevcStream, h264Stream) in WEBRTC_H264_RETRY_STREAMS) {
+        if (webrtcUrl.contains("src=$hevcStream")) {
+            return webrtcUrl.replace("src=$hevcStream", "src=$h264Stream")
+        }
+        if (webrtcUrl.endsWith("/$hevcStream")) {
+            return webrtcUrl.removeSuffix(hevcStream) + h264Stream
+        }
+    }
+    return null
 }
 
 private fun applyHardwareCodecPreferences(

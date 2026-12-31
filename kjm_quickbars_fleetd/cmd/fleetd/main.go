@@ -21,7 +21,7 @@ import (
 	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/streamwarm"
 )
 
-const daemonVersion = "2.0.1"
+const daemonVersion = "2.0.2"
 
 type options struct {
 	ListenAddr    string               `json:"listen_addr"`
@@ -417,6 +417,10 @@ func newHTTPMux(mgr *fleet.Manager, haClient *ha.Client, warmer *streamwarm.Warm
 		}
 		jpg, hit, err := warmer.GetFrame(r.Context(), stream)
 		if err != nil {
+			if errors.Is(err, streamwarm.ErrRateLimited) {
+				writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}

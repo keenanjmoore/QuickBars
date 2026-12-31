@@ -65,7 +65,8 @@ object AppUpdateManager {
         52 to "1.9.8",
         53 to "1.9.9",
         54 to "2.0.0",
-        55 to "2.0.1"
+        55 to "2.0.1",
+        56 to "2.0.2"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -163,6 +164,13 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            56 -> listOf(
+                ChangeItem(
+                    title = "Off-UI WebRTC Signaling, Single-Flight Snapshots & Resilient Fallbacks",
+                    description = "Moves WebRTC PeerConnection and SDP negotiation onto a dedicated background dispatcher to eliminate main-thread frame drops on 4-corner bursts, coalesces concurrent snapshot fetches per URL, adds H.264 WebRTC and warm-H.264 RTSP fallback paths for HEVC streams, keeps cold-connecting PiP windows readable before fade-out, and reports combined codecs across 2x2 Quad Grids."
+                )
+            )
+
             55 -> listOf(
                 ChangeItem(
                     title = "WebRTC M144 R8 JNI Zero Fix & Shield Cached-Process Cap",

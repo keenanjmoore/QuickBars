@@ -40,10 +40,12 @@ import dev.trooped.tvquickbars.persistence.SecurePrefsManager
 import dev.trooped.tvquickbars.services.ComposeViewLifecycleOwner
 import dev.trooped.tvquickbars.utils.QuickBarsTtsHelper
 import dev.trooped.tvquickbars.utils.SharedHttpClients
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -1267,40 +1269,20 @@ class CameraPipController(
         val isNestFastSnap = isNestFastSnapshotUrl(fastSnapshotUrl)
         ioScope.launch {
             if (!fastSnapshotUrl.isNullOrBlank()) {
-                if (hasFreshPrefetchedSnapshot(fastSnapshotUrl)) return@launch
-                val client = if (isNestFastSnap) nestFastFrameHttpClient else fastFrameHttpClient
-                val okFast = runCatching {
-                    client.newCall(Request.Builder().url(fastSnapshotUrl).build()).execute().use { resp ->
-                        val bytes = if (resp.isSuccessful) resp.body?.bytes() else null
-                        if (isValidJpegBytes(bytes)) {
-                            putPrefetchedSnapshot(fastSnapshotUrl, bytes!!)
-                            true
-                        } else false
-                    }
-                }.getOrDefault(false)
-                if (okFast) return@launch
+                val fastBytes = fetchOrAwaitSnapshotBytes(
+                    url = fastSnapshotUrl,
+                    isFastFrame = true,
+                    validateJpeg = true
+                )
+                if (fastBytes != null) return@launch
             }
             if (!snapshotUrl.isNullOrBlank()) {
-                runCatching {
-                    val sep = if (snapshotUrl.contains('?')) '&' else '?'
-                    val reqBuilder = Request.Builder().url("${snapshotUrl}${sep}t=${System.currentTimeMillis()}")
-                    if (!authToken.isNullOrBlank()) {
-                        reqBuilder.header("Authorization", "Bearer $authToken")
-                    }
-                    SharedHttpClients.mediaFetch.newCall(reqBuilder.build()).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val bytes = resp.body?.bytes()
-                            val usable = if (isNestFastSnap) {
-                                isValidJpegBytes(bytes)
-                            } else {
-                                bytes != null && bytes.isNotEmpty()
-                            }
-                            if (usable) {
-                                putPrefetchedSnapshot(snapshotUrl, bytes!!)
-                            }
-                        }
-                    }
-                }
+                fetchOrAwaitSnapshotBytes(
+                    url = snapshotUrl,
+                    isFastFrame = false,
+                    authToken = authToken,
+                    validateJpeg = isNestFastSnap
+                )
             }
         }
     }
@@ -1598,8 +1580,19 @@ class CameraPipController(
 
     internal companion object {
         private val snapshotCache = ConcurrentHashMap<String, Pair<Long, ByteArray>>()
+        private val inflightSnapshots = ConcurrentHashMap<String, CompletableDeferred<ByteArray?>>()
         private val validStreamNameRegex = Regex("^[A-Za-z0-9_]+$")
         private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val WARM_H264_FALLBACK_MAP = mapOf(
+            "porch_zoom_hd" to "porch_left",
+            "porch_wide_4k" to "porch_left",
+            "porch_zoom" to "porch_left",
+            "porch_right" to "porch_left",
+            "grill_zoom_hd" to "grill_corner_left",
+            "grill_wide_4k" to "grill_corner_left",
+            "grill_zoom" to "grill_corner_left",
+            "grill_corner_right" to "grill_corner_left"
+        )
 
         internal fun isTegraOrShieldHardware(
             manufacturer: String?,
@@ -1643,8 +1636,8 @@ class CameraPipController(
         }
 
         /**
-         * Starts fetching `<2ms` RAM JPEG snapshots immediately on the calling WS IO thread
-         * before switching to the Main thread for overlay window construction.
+         * Starts single-flight `<2ms` RAM JPEG snapshot prefetches immediately on the calling
+         * WS IO thread before switching to Main for overlay window construction.
          */
         internal fun prefetchFastSnapshotsForRequest(req: CameraRequest) {
             val urls = LinkedHashSet<String>()
@@ -1654,19 +1647,57 @@ class CameraPipController(
             }
             for (fastUrl in urls) {
                 if (hasFreshPrefetchedSnapshot(fastUrl)) continue
-                val client = if (isNestFastSnapshotUrl(fastUrl)) nestFastFrameHttpClient else fastFrameHttpClient
                 prefetchScope.launch {
-                    if (hasFreshPrefetchedSnapshot(fastUrl)) return@launch
-                    runCatching {
-                        client.newCall(Request.Builder().url(fastUrl).build()).execute().use { resp ->
-                            val bytes = if (resp.isSuccessful) resp.body?.bytes() else null
-                            if (isValidJpegBytes(bytes)) {
-                                putPrefetchedSnapshot(fastUrl, bytes!!)
-                            }
-                        }
-                    }
+                    fetchOrAwaitSnapshotBytes(url = fastUrl, isFastFrame = true, validateJpeg = true)
                 }
             }
+        }
+
+        /**
+         * Rewrites HEVC or cold sub-stream `go2rtc` RTSP paths (`porch_zoom_hd`, `grill_zoom_hd`, etc.)
+         * onto their persistently pre-warmed H.264 stream (`porch_left`, `grill_corner_left`) so Media3
+         * RTSP fallback always receives valid `a=fmtp` parameter sets.
+         */
+        internal fun mapRtspToWarmH264Fallback(rtspUrl: String): String {
+            val raw = rtspUrl.trim()
+            if (!raw.startsWith("rtsp://", ignoreCase = true) || !raw.contains(":8554/")) return rtspUrl
+            val idx8554 = raw.indexOf(":8554/")
+            val prefix = raw.substring(0, idx8554 + 6)
+            val tail = raw.substring(idx8554 + 6)
+            val qIdx = tail.indexOf('?')
+            val stream = (if (qIdx >= 0) tail.substring(0, qIdx) else tail).trimEnd('/')
+            val query = if (qIdx >= 0) tail.substring(qIdx) else ""
+            val mapped = WARM_H264_FALLBACK_MAP[stream] ?: return rtspUrl
+            return "$prefix$mapped$query"
+        }
+
+        /**
+         * Aggregates active per-tile codecs inside a MultiCameraPipOverlay (e.g., `webrtc:h265+h264`)
+         * so telemetry retains mixed-codec visibility across 2x2 Quad Grids.
+         */
+        internal fun aggregateGroupCodecs(codecs: Collection<String>): String? {
+            val distinct = codecs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (distinct.isEmpty()) return null
+            if (distinct.size == 1) return distinct.first()
+            val allWebRtc = distinct.all { it.startsWith("webrtc:") }
+            val parts = if (allWebRtc) {
+                distinct.map { it.removePrefix("webrtc:") }
+            } else {
+                distinct
+            }
+            val ordered = parts.sortedWith(
+                compareBy<String>(
+                    {
+                        when (it.lowercase()) {
+                            "h265", "hevc" -> 0
+                            "h264" -> 1
+                            else -> 2
+                        }
+                    },
+                    { it.lowercase() }
+                )
+            )
+            return if (allWebRtc) "webrtc:${ordered.joinToString("+")}" else ordered.joinToString("+")
         }
 
         internal fun isGo2RtcNestStream(rtspUrl: String?): Boolean =
@@ -1720,24 +1751,96 @@ class CameraPipController(
             val start = opacity.coerceIn(0.15f, 1.0f)
             val end = fadeEndOpacity?.coerceIn(0.15f, 1.0f)
             return if (!isPinned && autoHideTimeout > 0 && end != null && end < start - 0.01f) {
-                end
+                minOf(start, maxOf(end, 0.72f))
             } else {
                 start
             }
         }
 
         fun putPrefetchedSnapshot(url: String, bytes: ByteArray) {
-            if (snapshotCache.size > 6) {
+            if (snapshotCache.size > 8) {
                 val oldest = snapshotCache.entries.minByOrNull { it.value.first }?.key
                 if (oldest != null) snapshotCache.remove(oldest)
             }
             snapshotCache[url] = monotonicNowMs() to bytes
         }
 
-        fun consumePrefetchedSnapshot(url: String?): ByteArray? {
+        fun getFreshPrefetchedSnapshot(url: String?, maxAgeMs: Long = 2_500L): ByteArray? {
             if (url.isNullOrBlank()) return null
-            val entry = snapshotCache.remove(url) ?: return null
-            return if (monotonicNowMs() - entry.first <= 10_000L) entry.second else null
+            val entry = snapshotCache[url] ?: return null
+            return if (monotonicNowMs() - entry.first <= maxAgeMs) entry.second else null
+        }
+
+        fun consumePrefetchedSnapshot(url: String?): ByteArray? =
+            getFreshPrefetchedSnapshot(url, maxAgeMs = 10_000L)
+
+        /**
+         * Coalesces concurrent HTTP snapshot fetches for the same URL across WS prefetch,
+         * controller preload, and player UI startup into a single IO request.
+         */
+        suspend fun fetchOrAwaitSnapshotBytes(
+            url: String?,
+            isFastFrame: Boolean,
+            authToken: String? = null,
+            validateJpeg: Boolean = isFastFrame
+        ): ByteArray? {
+            val cleanUrl = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            getFreshPrefetchedSnapshot(cleanUrl)?.let { return it }
+
+            var isOwner = false
+            val deferred = inflightSnapshots[cleanUrl] ?: run {
+                val created = CompletableDeferred<ByteArray?>()
+                val raced = inflightSnapshots.putIfAbsent(cleanUrl, created)
+                if (raced == null) {
+                    isOwner = true
+                    created
+                } else {
+                    raced
+                }
+            }
+            if (!isOwner) {
+                return runCatching { deferred.await() }.getOrNull()
+            }
+
+            return withContext(Dispatchers.IO) {
+                var result: ByteArray? = null
+                try {
+                    getFreshPrefetchedSnapshot(cleanUrl)?.let { cached ->
+                        result = cached
+                        return@withContext cached
+                    }
+                    val reqUrl = if (isFastFrame) {
+                        cleanUrl
+                    } else {
+                        val sep = if (cleanUrl.contains('?')) '&' else '?'
+                        "${cleanUrl}${sep}t=${System.currentTimeMillis()}"
+                    }
+                    val reqBuilder = Request.Builder().url(reqUrl)
+                    if (!isFastFrame && !authToken.isNullOrBlank()) {
+                        reqBuilder.header("Authorization", "Bearer $authToken")
+                    }
+                    val client = when {
+                        isFastFrame && isNestFastSnapshotUrl(cleanUrl) -> nestFastFrameHttpClient
+                        isFastFrame -> fastFrameHttpClient
+                        else -> SharedHttpClients.mediaFetch
+                    }
+                    result = runCatching {
+                        client.newCall(reqBuilder.build()).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use null
+                            val raw = resp.body?.bytes()
+                            val valid = if (validateJpeg) isValidJpegBytes(raw) else (raw != null && raw.isNotEmpty())
+                            if (valid) {
+                                putPrefetchedSnapshot(cleanUrl, raw!!)
+                                raw
+                            } else null
+                        }
+                    }.getOrNull()
+                    result
+                } finally {
+                    inflightSnapshots.remove(cleanUrl, deferred)
+                    deferred.complete(result)
+                }
+            }
         }
 
         fun prefetchedSnapshotCount(): Int = snapshotCache.size

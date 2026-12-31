@@ -154,3 +154,28 @@ func TestResolveDevices(t *testing.T) {
 		t.Fatalf("unexpected PAWN0F35 match: %+v (%v)", living, err)
 	}
 }
+
+func TestExitedPlexTransition(t *testing.T) {
+	m := NewManager(nil, Config{}, nil, nil, nil)
+	devs, err := m.ResolveDevices("3NNZ59AM")
+	if err != nil || len(devs) != 1 {
+		t.Fatalf("expected 3NNZ59AM device: %+v (%v)", devs, err)
+	}
+	dev := devs[0]
+	oldSt := &ha.State{
+		EntityID:   dev.ADBMediaPlayer,
+		State:      "playing",
+		Attributes: map[string]any{"app_id": "com.plexapp.android", "app_name": "Plex"},
+	}
+	newSt := &ha.State{
+		EntityID:   dev.ADBMediaPlayer,
+		State:      "idle",
+		Attributes: map[string]any{"app_id": "com.spocky.projengmenu", "app_name": "Projectivy"},
+	}
+	if !m.exitedPlexTransitionLocked(dev, dev.ADBMediaPlayer, oldSt, newSt) {
+		t.Fatal("expected exitedPlexTransitionLocked=true when exiting Plex playback")
+	}
+	if m.exitedPlexTransitionLocked(dev, dev.ADBMediaPlayer, oldSt, oldSt) {
+		t.Fatal("expected exitedPlexTransitionLocked=false when Plex remains playing")
+	}
+}

@@ -164,6 +164,7 @@ class QuickBarsHandlersTest {
         assertTrue(AppUpdateManager.compareSemVer("v1.9.9", "1.9.8") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v2.0.0", "1.9.9") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v2.0.1", "2.0.0") > 0)
+        assertTrue(AppUpdateManager.compareSemVer("v2.0.2", "2.0.1") > 0)
         assertEquals(0, AppUpdateManager.compareSemVer("v1.8.0", "1.8.0"))
         assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
         assertEquals("1.8.7", AppUpdateManager.getVersionName(43))
@@ -179,6 +180,7 @@ class QuickBarsHandlersTest {
         assertEquals("1.9.9", AppUpdateManager.getVersionName(53))
         assertEquals("2.0.0", AppUpdateManager.getVersionName(54))
         assertEquals("2.0.1", AppUpdateManager.getVersionName(55))
+        assertEquals("2.0.2", AppUpdateManager.getVersionName(56))
     }
 
     @Test
@@ -433,13 +435,44 @@ class QuickBarsHandlersTest {
         assertEquals(0.60f, CameraPipController.computeFadeAlpha(1.0f, 0.20f, 12_500L, 25_000L), 0.001f)
         assertEquals(0.20f, CameraPipController.computeFadeAlpha(1.0f, 0.20f, 25_000L, 25_000L), 0.001f)
 
-        assertEquals(0.20f, CameraPipController.computeInitialAlpha(1.0f, 0.20f, isPinned = false, autoHideTimeout = 25), 0.001f)
-        assertEquals(0.20f, CameraPipController.computeInitialAlpha(0.65f, 0.20f, isPinned = false, autoHideTimeout = 25), 0.001f)
+        assertEquals(0.72f, CameraPipController.computeInitialAlpha(1.0f, 0.20f, isPinned = false, autoHideTimeout = 25), 0.001f)
+        assertEquals(0.65f, CameraPipController.computeInitialAlpha(0.65f, 0.20f, isPinned = false, autoHideTimeout = 25), 0.001f)
         assertEquals(0.15f, CameraPipController.computeInitialAlpha(0.15f, null, isPinned = false, autoHideTimeout = 25), 0.001f)
         assertEquals(0.65f, CameraPipController.computeInitialAlpha(0.65f, null, isPinned = false, autoHideTimeout = 25), 0.001f)
         assertEquals(1.00f, CameraPipController.computeInitialAlpha(1.0f, 0.20f, isPinned = true, autoHideTimeout = 25), 0.001f)
         assertEquals("1.8.5", AppUpdateManager.getVersionName(41))
         assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
+    }
+
+    @Test
+    fun hevc_fallback_mappings_and_group_codec_aggregation_work() {
+        assertEquals(
+            "rtsp://192.168.1.146:8554/porch_left",
+            CameraPipController.mapRtspToWarmH264Fallback("rtsp://192.168.1.146:8554/porch_zoom_hd")
+        )
+        assertEquals(
+            "rtsp://192.168.1.146:8554/grill_corner_left",
+            CameraPipController.mapRtspToWarmH264Fallback("rtsp://192.168.1.146:8554/grill_zoom")
+        )
+        assertEquals(
+            "rtsp://192.168.1.146:8554/front_door",
+            CameraPipController.mapRtspToWarmH264Fallback("rtsp://192.168.1.146:8554/front_door")
+        )
+        assertEquals(
+            "http://192.168.1.146:8788/api/v1/webrtc?src=porch_zoom",
+            dev.trooped.tvquickbars.camera.mapWebRtcUrlToH264Retry("http://192.168.1.146:8788/api/v1/webrtc?src=porch_zoom_hd")
+        )
+        assertNull(
+            dev.trooped.tvquickbars.camera.mapWebRtcUrlToH264Retry("http://192.168.1.146:8788/api/v1/webrtc?src=front_door")
+        )
+        assertEquals(
+            "webrtc:h265+h264",
+            CameraPipController.aggregateGroupCodecs(listOf("webrtc:h264", "webrtc:h265", "webrtc:h264"))
+        )
+        assertEquals(
+            "webrtc:h265",
+            CameraPipController.aggregateGroupCodecs(listOf("webrtc:h265"))
+        )
     }
 
     @Test

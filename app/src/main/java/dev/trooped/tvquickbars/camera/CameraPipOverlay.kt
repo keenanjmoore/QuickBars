@@ -54,6 +54,7 @@ import java.io.InputStream
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
@@ -94,29 +95,20 @@ internal suspend fun loadFastOrHaSnapshotBitmap(
 ): Bitmap? = withContext(Dispatchers.IO) {
     val isNestFastSnap = isNestFastSnapshotUrl(fastSnapshotUrl)
     val fastBytes = if (!fastSnapshotUrl.isNullOrBlank()) {
-        val client = if (isNestFastSnap) nestFastFrameHttpClient else fastFrameHttpClient
-        CameraPipController.consumePrefetchedSnapshot(fastSnapshotUrl) ?: runCatching {
-            val req = Request.Builder().url(fastSnapshotUrl).build()
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.bytes()?.takeIf { isValidJpegBytes(it) } else null
-            }
-        }.getOrNull()
+        CameraPipController.fetchOrAwaitSnapshotBytes(
+            url = fastSnapshotUrl,
+            isFastFrame = true,
+            validateJpeg = true
+        )
     } else null
 
     val bytes = fastBytes ?: if (!snapshotUrl.isNullOrBlank()) {
-        CameraPipController.consumePrefetchedSnapshot(snapshotUrl) ?: runCatching {
-            val bustedUrl = appendCacheBuster(snapshotUrl, System.currentTimeMillis())
-            val reqBuilder = Request.Builder().url(bustedUrl)
-            if (!authToken.isNullOrBlank()) {
-                reqBuilder.header("Authorization", "Bearer $authToken")
-            }
-            SharedHttpClients.mediaFetch.newCall(reqBuilder.build()).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val raw = resp.body?.bytes()
-                    if (isNestFastSnap) raw?.takeIf { isValidJpegBytes(it) } else raw
-                } else null
-            }
-        }.getOrNull()
+        CameraPipController.fetchOrAwaitSnapshotBytes(
+            url = snapshotUrl,
+            isFastFrame = false,
+            authToken = authToken,
+            validateJpeg = isNestFastSnap
+        )
     } else null
 
     if (bytes == null || bytes.isEmpty()) return@withContext null
@@ -378,6 +370,16 @@ fun MultiCameraPipOverlay(
     val layout = spec.groupLayout.lowercase()
     val perTileW = if (layout == "stacked") spec.widthDp else (spec.widthDp / 2).coerceAtLeast(140)
     val perTileH = if (layout == "side_by_side") spec.heightDp else (spec.heightDp / 2).coerceAtLeast(90)
+    val tileCodecs = remember(spec.entityId) { ConcurrentHashMap<Int, String>() }
+    val latestOnCodecActive by rememberUpdatedState(onCodecActive)
+    val reportTileCodec: (Int, String?) -> Unit = remember(spec.entityId) {
+        { idx, codec ->
+            if (!codec.isNullOrBlank()) {
+                tileCodecs[idx] = codec
+                CameraPipController.aggregateGroupCodecs(tileCodecs.values)?.let { latestOnCodecActive(it) }
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -391,7 +393,7 @@ fun MultiCameraPipOverlay(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    specs.take(2).forEach { s ->
+                    specs.take(2).forEachIndexed { idx, s ->
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -401,7 +403,7 @@ fun MultiCameraPipOverlay(
                             SingleCameraFeedView(
                                 s.copy(widthDp = perTileW, heightDp = perTileH, isGroup = true),
                                 openedAtElapsedMs = openedAtElapsedMs,
-                                onCodecActive = onCodecActive,
+                                onCodecActive = { reportTileCodec(idx, it) },
                                 onSnapshotReady = onSnapshotReady,
                                 onFirstFrameMs = onFirstFrameMs,
                                 onPlaybackError = onPlaybackError
@@ -415,7 +417,7 @@ fun MultiCameraPipOverlay(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    specs.take(2).forEach { s ->
+                    specs.take(2).forEachIndexed { idx, s ->
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -425,7 +427,7 @@ fun MultiCameraPipOverlay(
                             SingleCameraFeedView(
                                 s.copy(widthDp = perTileW, heightDp = perTileH, isGroup = true),
                                 openedAtElapsedMs = openedAtElapsedMs,
-                                onCodecActive = onCodecActive,
+                                onCodecActive = { reportTileCodec(idx, it) },
                                 onSnapshotReady = onSnapshotReady,
                                 onFirstFrameMs = onFirstFrameMs,
                                 onPlaybackError = onPlaybackError
@@ -441,7 +443,7 @@ fun MultiCameraPipOverlay(
                         modifier = Modifier.fillMaxSize(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        specs.forEach { s ->
+                        specs.forEachIndexed { idx, s ->
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -451,7 +453,7 @@ fun MultiCameraPipOverlay(
                                 SingleCameraFeedView(
                                     s.copy(widthDp = perTileW, heightDp = perTileH, isGroup = true),
                                     openedAtElapsedMs = openedAtElapsedMs,
-                                    onCodecActive = onCodecActive,
+                                    onCodecActive = { reportTileCodec(idx, it) },
                                     onSnapshotReady = onSnapshotReady,
                                     onFirstFrameMs = onFirstFrameMs,
                                     onPlaybackError = onPlaybackError
@@ -470,7 +472,7 @@ fun MultiCameraPipOverlay(
                                 .fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            specs.take(2).forEach { s ->
+                            specs.take(2).forEachIndexed { idx, s ->
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -480,7 +482,7 @@ fun MultiCameraPipOverlay(
                                     SingleCameraFeedView(
                                         s.copy(widthDp = perTileW, heightDp = perTileH, isGroup = true),
                                         openedAtElapsedMs = openedAtElapsedMs,
-                                        onCodecActive = onCodecActive,
+                                        onCodecActive = { reportTileCodec(idx, it) },
                                         onSnapshotReady = onSnapshotReady,
                                         onFirstFrameMs = onFirstFrameMs,
                                         onPlaybackError = onPlaybackError
@@ -494,7 +496,7 @@ fun MultiCameraPipOverlay(
                                 .fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            specs.drop(2).take(2).forEach { s ->
+                            specs.drop(2).take(2).forEachIndexed { idx, s ->
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -504,7 +506,7 @@ fun MultiCameraPipOverlay(
                                     SingleCameraFeedView(
                                         s.copy(widthDp = perTileW, heightDp = perTileH, isGroup = true),
                                         openedAtElapsedMs = openedAtElapsedMs,
-                                        onCodecActive = onCodecActive,
+                                        onCodecActive = { reportTileCodec(idx + 2, it) },
                                         onSnapshotReady = onSnapshotReady,
                                         onFirstFrameMs = onFirstFrameMs,
                                         onPlaybackError = onPlaybackError
@@ -605,8 +607,13 @@ fun SingleCameraFeedView(
                 modifier = Modifier.fillMaxSize()
             )
         } else if (isExoStream && !fallbackToMjpeg) {
+            val rtspPlaybackUrl = if (fallbackFromWebRtc) {
+                CameraPipController.mapRtspToWarmH264Fallback(spec.url)
+            } else {
+                spec.url
+            }
             CameraRtspView(
-                url = spec.url,
+                url = rtspPlaybackUrl,
                 config = spec.rtspProfile,
                 snapshotUrl = spec.snapshotUrl,
                 fastSnapshotUrl = spec.fastSnapshotUrl,
@@ -738,14 +745,15 @@ private fun CameraRtspView(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
-    var showDebug by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(false) }
-    var lastError by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf<String?>(null) }
-    var retryCount by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(0) }
-    var isFirstFrameRendered by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(false) }
-    var pendingRetry by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(false) }
+    var activeRtspUrl by remember(url) { mutableStateOf(url) }
+    var showDebug by remember(activeRtspUrl, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(false) }
+    var lastError by remember(activeRtspUrl, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf<String?>(null) }
+    var retryCount by remember(activeRtspUrl, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(0) }
+    var isFirstFrameRendered by remember(activeRtspUrl, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(false) }
+    var pendingRetry by remember(activeRtspUrl, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(false) }
     var snapshotBmp by remember(fastSnapshotUrl, snapshotUrl) { mutableStateOf<Bitmap?>(null) }
-    var videoW by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(0) }
-    var videoH by remember(url, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(0) }
+    var videoW by remember(activeRtspUrl, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(0) }
+    var videoH by remember(activeRtspUrl, config.transport, config.latency, config.useSoftwareDecoder) { mutableStateOf(0) }
     val latestOnFirstFrame by rememberUpdatedState(onFirstFrameMs)
     val latestOnSnapshotReady by rememberUpdatedState(onSnapshotReady)
 
@@ -793,7 +801,7 @@ private fun CameraRtspView(
         }
     }
 
-    val player = remember(url, config.transport, config.latency, config.useSoftwareDecoder, if (pendingRetry) -1 else retryCount) {
+    val player = remember(activeRtspUrl, config.transport, config.latency, config.useSoftwareDecoder, if (pendingRetry) -1 else retryCount) {
         if (pendingRetry) return@remember null
         try {
             val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
@@ -817,7 +825,7 @@ private fun CameraRtspView(
             }
 
             val mediaItem = androidx.media3.common.MediaItem.Builder()
-                .setUri(url)
+                .setUri(activeRtspUrl)
                 .apply {
                     if (config.latency == StreamLatency.LOW_LATENCY) {
                         setLiveConfiguration(
@@ -830,7 +838,7 @@ private fun CameraRtspView(
                 }
                 .build()
 
-            val mediaSource = if (url.startsWith("rtsp://", ignoreCase = true)) {
+            val mediaSource = if (activeRtspUrl.startsWith("rtsp://", ignoreCase = true)) {
                 val rtspFactory = androidx.media3.exoplayer.rtsp.RtspMediaSource.Factory()
                     .setTimeoutMs(15000)
 
@@ -889,17 +897,26 @@ private fun CameraRtspView(
                             onCodecActive(codecName ?: "h264")
                             val ttff = (SystemClock.elapsedRealtime() - openedAtElapsedMs).coerceAtLeast(1L)
                             latestOnFirstFrame(ttff)
-                            Log.i("CameraRtspView", "FIRST_FRAME url=$url size=${effW}x${effH} ttffMs=$ttff")
+                            Log.i("CameraRtspView", "FIRST_FRAME url=$activeRtspUrl size=${effW}x${effH} ttffMs=$ttff")
                         }
 
                         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                             val cause = error.cause?.message ?: "Unknown"
                             lastError = "Code: ${error.errorCodeName}\n$cause"
-                            Log.e("CameraRtspView", "PLAYBACK_ERROR url=$url code=${error.errorCodeName} msg=$cause")
+                            Log.e("CameraRtspView", "PLAYBACK_ERROR url=$activeRtspUrl code=${error.errorCodeName} msg=$cause")
                             onPlaybackError("${error.errorCodeName}: $cause")
 
                             val isSdpFormatError = cause.contains("missing attribute fmtp", ignoreCase = true) ||
+                                cause.contains("sprop", ignoreCase = true) ||
                                 error.cause is androidx.media3.common.ParserException
+                            if (isSdpFormatError) {
+                                val warmH264Url = CameraPipController.mapRtspToWarmH264Fallback(activeRtspUrl)
+                                if (warmH264Url != activeRtspUrl) {
+                                    Log.w("CameraRtspView", "Switching SDP-incompatible RTSP $activeRtspUrl -> warm H.264 $warmH264Url")
+                                    activeRtspUrl = warmH264Url
+                                    return
+                                }
+                            }
                             val isFastFailHttp = cause.contains("400") ||
                                 cause.contains("404") ||
                                 cause.contains("500") ||

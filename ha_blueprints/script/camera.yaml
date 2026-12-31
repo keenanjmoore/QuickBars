@@ -1,0 +1,349 @@
+blueprint:
+  name: kjm Quickbars - Display Camera PiP
+  description: |
+    ## kjm Quickbars - Display Camera PiP v2.0.2
+
+    Toggle or open a live picture-in-picture camera view on your Android/Google TV with customizable
+    size, position, HUD options, Snapshot-First preload, WebRTC/HEVC preferences, multi-slot options,
+    fade opacity, and multi-TV targeting.
+  domain: script
+  author: Trooped / Omri
+  source_url: https://github.com/keenanjmoore/QuickBars/blob/main/ha_blueprints/script/camera.yaml
+  homeassistant:
+    min_version: 2024.6.0
+  input:
+    source:
+      name: Camera Source
+      icon: mdi:cctv
+      collapsed: false
+      input:
+        source_type:
+          name: Source Type
+          description: Select the camera source you'd like to display.
+          default: entity
+          selector:
+            select:
+              options:
+                - label: Camera Entity
+                  value: entity
+                - label: kjm Quickbars Camera Alias
+                  value: alias
+                - label: RTSP URL
+                  value: rtsp
+        camera_entity:
+          name: Camera Entity
+          description: Used when Source Type = entity.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: camera
+        snapshot_entity:
+          name: Snapshot Entity (Optional)
+          description: Optional HA camera entity for Snapshot-First instant preload alongside RTSP.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: camera
+        camera_alias:
+          name: Camera Alias (kjm Quickbars)
+          description: Used when Source Type = alias.
+          default: ""
+          selector:
+            text: {}
+        rtsp_url:
+          name: RTSP URL
+          description: "Used when Source Type = rtsp. Example: rtsp://user:pass@host:554/path"
+          default: ""
+          selector:
+            text: {}
+    rtsp_advanced:
+      name: Advanced Streaming & RTSP Settings
+      icon: mdi:wrench
+      collapsed: true
+      input:
+        prefer_webrtc:
+          name: Prefer Low-Latency WebRTC (WHEP)
+          description: Uses go2rtc/fleetd hardware H.265/H.264 WebRTC WHEP when available before falling back to RTSP.
+          default: true
+          selector:
+            boolean: {}
+        mute_audio:
+          name: Mute Camera Audio
+          description: Mutes audio from the camera feed.
+          default: false
+          selector:
+            boolean: {}
+        rtsp_transport:
+          name: Transport Protocol
+          default: tcp
+          selector:
+            select:
+              options:
+                - label: TCP (Recommended)
+                  value: tcp
+                - label: UDP (Faster, Low Latency)
+                  value: udp
+                - label: Auto
+                  value: auto
+        rtsp_latency:
+          name: Stream Latency / Buffer
+          default: balanced
+          selector:
+            select:
+              options:
+                - label: Low Latency
+                  value: low
+                - label: Balanced (Standard)
+                  value: balanced
+                - label: High Stability
+                  value: high
+        software_decoder:
+          name: Force Software Decoder
+          default: false
+          selector:
+            boolean: {}
+    layout:
+      name: Size, Position & Opacity
+      icon: mdi:resize
+      collapsed: true
+      input:
+        position:
+          name: Position
+          description: Screen corner for the PiP window.
+          default: top_right
+          selector:
+            select:
+              options:
+                - top_left
+                - top_right
+                - bottom_left
+                - bottom_right
+        size_mode:
+          name: Size Mode
+          default: auto
+          selector:
+            select:
+              options:
+                - label: Auto
+                  value: auto
+                - label: Preset
+                  value: preset
+                - label: Custom
+                  value: custom
+        size:
+          name: Size Preset
+          description: Used when Size Mode = preset.
+          default: medium
+          selector:
+            select:
+              options:
+                - small
+                - medium
+                - large
+                - xl
+                - fullscreen
+        custom_width:
+          name: Custom Width (pixels)
+          default: 640
+          selector:
+            number:
+              min: 48
+              max: 3840
+              step: 1
+              unit_of_measurement: px
+        custom_height:
+          name: Custom Height (pixels)
+          default: 360
+          selector:
+            number:
+              min: 48
+              max: 2160
+              step: 1
+              unit_of_measurement: px
+        opacity:
+          name: Window Opacity (0.15 - 1.0)
+          default: 0.90
+          selector:
+            number:
+              min: 0.15
+              max: 1.0
+              step: 0.05
+        fade_to_opacity:
+          name: Fade End Opacity (0 = Disabled, 0.15 - 1.0)
+          description: Target end-of-display fade opacity (set 0 to disable fading).
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 1.0
+              step: 0.05
+    behavior:
+      name: Behavior
+      icon: mdi:cog
+      collapsed: true
+      input:
+        allow_multiple:
+          name: Allow Multiple Corner PiPs
+          description: Allow opening alongside other corner PiPs instead of closing existing corners first.
+          default: true
+          selector:
+            boolean: {}
+        auto_hide:
+          name: Auto-hide (seconds)
+          default: 30
+          selector:
+            number:
+              min: 0
+              max: 300
+              step: 1
+              unit_of_measurement: seconds
+        on_retrigger:
+          name: On Retrigger Behavior
+          default: extend
+          selector:
+            select:
+              options:
+                - extend
+                - restart
+                - ignore
+                - toggle
+        priority:
+          name: Alert Priority
+          default: normal
+          selector:
+            select:
+              options:
+                - normal
+                - high
+                - critical
+        subtitle_safe:
+          name: Subtitle-Safe Corner Avoidance
+          default: true
+          selector:
+            boolean: {}
+        show_title:
+          name: Show Camera Title
+          default: false
+          selector:
+            boolean: {}
+        camera_title:
+          name: Custom Camera Title
+          default: ""
+          selector:
+            text: {}
+        show_toast:
+          name: Show Camera Toggle Toast
+          default: false
+          selector:
+            boolean: {}
+    targeting:
+      name: kjm Quickbars Device Targeting
+      icon: mdi:bullseye
+      collapsed: true
+      input:
+        app_id:
+          name: kjm Quickbars App ID (optional)
+          description: Single 8-character ID from the TV app. Leave blank to use Target IDs or broadcast.
+          default: ""
+          selector:
+            text: {}
+        target_ids:
+          name: Target App IDs (optional list)
+          description: List of kjm Quickbars App IDs to target simultaneously.
+          default: []
+          selector:
+            object: {}
+
+variables:
+  app_id: !input app_id
+  target_ids: !input target_ids
+  source_type: !input source_type
+  camera_entity: !input camera_entity
+  snapshot_entity: !input snapshot_entity
+  camera_alias: !input camera_alias
+  rtsp_url: !input rtsp_url
+  prefer_webrtc: !input prefer_webrtc
+  mute_audio: !input mute_audio
+  rtsp_transport: !input rtsp_transport
+  rtsp_latency: !input rtsp_latency
+  software_decoder: !input software_decoder
+  position: !input position
+  size_mode: !input size_mode
+  size: !input size
+  custom_width: !input custom_width
+  custom_height: !input custom_height
+  opacity: !input opacity
+  fade_to_opacity: !input fade_to_opacity
+  allow_multiple: !input allow_multiple
+  auto_hide: !input auto_hide
+  on_retrigger: !input on_retrigger
+  priority: !input priority
+  subtitle_safe: !input subtitle_safe
+  show_title: !input show_title
+  camera_title: !input camera_title
+  show_toast: !input show_toast
+
+sequence:
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ source_type == 'entity' and not (camera_entity | string | trim) }}"
+        sequence:
+          - stop: Pick a Camera entity or change Source type.
+      - conditions:
+          - condition: template
+            value_template: "{{ source_type == 'alias' and not (camera_alias | string | trim) }}"
+        sequence:
+          - stop: Enter a Camera alias or change Source type.
+      - conditions:
+          - condition: template
+            value_template: "{{ source_type == 'rtsp' and not (rtsp_url | string | trim) }}"
+        sequence:
+          - stop: Enter an RTSP URL or change Source type.
+
+  - variables:
+      _app_id: "{{ app_id | string | trim }}"
+      _targets: "{{ target_ids if target_ids is iterable and (target_ids is not string) else [] }}"
+      _fade_num: "{{ fade_to_opacity | float(0) }}"
+      _ev_base:
+        position: "{{ position }}"
+        auto_hide: "{{ auto_hide | int }}"
+        allow_multiple: "{{ allow_multiple }}"
+        on_retrigger: "{{ on_retrigger }}"
+        priority: "{{ priority }}"
+        subtitle_safe: "{{ subtitle_safe }}"
+        show_title: "{{ show_title }}"
+        camera_title: "{{ camera_title | string | trim if (camera_title | string | trim) else none }}"
+        show_toast: "{{ show_toast }}"
+        opacity: "{{ opacity | float(0.9) }}"
+        mute_audio: "{{ mute_audio }}"
+        prefer_webrtc: "{{ prefer_webrtc }}"
+      _ev_src: >
+        {% if source_type == 'entity' %}
+          {{ {'camera_entity': camera_entity} }}
+        {% elif source_type == 'alias' %}
+          {{ {'camera_alias': camera_alias} }}
+        {% else %}
+          {{ {'rtsp_url': rtsp_url, 'rtsp_transport': rtsp_transport, 'rtsp_latency': rtsp_latency, 'software_decoder': software_decoder} }}
+        {% endif %}
+      _ev_size: >
+        {% if size_mode == 'custom' %}
+          {{ {'size_px': {'w': custom_width | int, 'h': custom_height | int}} }}
+        {% elif size_mode == 'preset' %}
+          {{ {'size': size} }}
+        {% else %}
+          {{ {} }}
+        {% endif %}
+      _ev_opt: >
+        {{
+          dict()
+          | combine({'snapshot_entity': snapshot_entity} if (snapshot_entity | string | trim) else {})
+          | combine({'fade_to_opacity': _fade_num} if _fade_num > 0 else {})
+          | combine({'target_ids': _targets} if (_targets | length > 0) else ({'id': _app_id} if (_app_id | length > 0) else {}))
+        }}
+      _ev: "{{ _ev_base | combine(_ev_src) | combine(_ev_size) | combine(_ev_opt) }}"
+
+  - event: quickbars.open
+    event_data: "{{ _ev }}"

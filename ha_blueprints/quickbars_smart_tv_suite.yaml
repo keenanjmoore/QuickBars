@@ -1,14 +1,15 @@
 blueprint:
-  name: "kjm Quickbars Smart TV Camera & Alert Suite (v2.0.0)"
+  name: "kjm Quickbars Smart TV Camera & Alert Suite (v2.0.2)"
   description: >
-    All-in-one kjm Quickbars v2.0.0 Smart TV automation blueprint unifying motion & doorbell camera
+    All-in-one kjm Quickbars v2.0.2 Smart TV automation blueprint unifying motion & doorbell camera
     H.265/H.264 WebRTC/RTSP/HA-proxy PiP pop-ups, auto-track telephoto zoom vs wide lens selection per detection type,
-    separate Person vs Motion schedule ("when") and display/post-stop durations, Hold-Until-Clear countdown extension,
-    snapshot-first frame preloading, non-overlapping corner collision resolution, 2-Cam Split Dock
-    & 4-Camera Hardware Quad View, awake-only targeting (with Sabrina Google TV fleet support), detection-class
-    accent borders, cross-sensor dedup, night/cinema ambient opacity dimming, Guest Privacy Mode, full HUD styling,
-    optional in-PiP Doorbell Quick-Action pills, Doorbell Plex auto-pause/resume, Android TV TTS alerts,
-    debounced helper config sync, per-TV Cinema DND, Shield offline watchdogs, and post-playback A11y rebind.
+    automatic H.264 stream selection for pre-v2.0.1 legacy TVs, separate Person vs Motion schedule ("when")
+    and display/post-stop durations, Hold-Until-Clear countdown extension, snapshot-first frame preloading,
+    non-overlapping corner collision resolution, 2-Cam Split Dock & 4-Camera Hardware Quad View, awake-only
+    targeting (with Sabrina Google TV fleet support), detection-class accent borders, cross-sensor dedup,
+    night/cinema ambient opacity dimming, Guest Privacy Mode, full HUD styling, optional in-PiP Doorbell
+    Quick-Action pills, Doorbell Plex auto-pause/resume, Android TV TTS alerts, debounced helper config sync,
+    per-TV Cinema DND, Shield offline watchdogs, and post-playback A11y rebind.
   domain: automation
   source_url: https://github.com/keenanjmoore/QuickBars/blob/main/ha_blueprints/quickbars_smart_tv_suite.yaml
   homeassistant:
@@ -1050,13 +1051,13 @@ actions:
             value_template: >
               {% set has_to = (trigger.to_state is defined) and (trigger.to_state is not none) %}
               {% if trigger.id == 'general_motion' %}
-                {{ allow_general_motion
+                {{ (allow_general_motion | bool)
                    and (cooldown_sec | int == 0
                         or trigger.from_state is none
                         or (as_timestamp(now()) - as_timestamp(trigger.from_state.last_changed, 0)) >= (cooldown_sec | int)) }}
               {% elif trigger.id == 'binary_motion' %}
                 {% set bin_is_chime = ('chime' in trigger.entity_id) or ('visitor' in trigger.entity_id) %}
-                {{ (bin_is_chime or allow_person_now)
+                {{ (bin_is_chime or (allow_person_now | bool))
                    and (cooldown_sec | int == 0
                         or trigger.from_state is none
                         or (as_timestamp(now()) - as_timestamp(trigger.from_state.last_changed, 0)) >= (cooldown_sec | int)) }}
@@ -1064,54 +1065,63 @@ actions:
                 {% set ev_ts = as_timestamp(trigger.to_state.state, 0) if has_to else 0 %}
                 {% set ev_age = (as_timestamp(now()) - ev_ts) if ev_ts > 0 else 999999 %}
                 {% set state_changed = (trigger.from_state is none) or (has_to and (trigger.to_state.state != trigger.from_state.state)) %}
-                {% set ev_t = trigger.to_state.attributes.event_type | default('', true) if has_to else '' %}
-                {% set all_t = trigger.to_state.attributes.all_event_types | default([], true) if has_to else [] %}
-                {% set ev_is_chime = ('chime' in trigger.entity_id) or (ev_t in ['doorbell_chime', 'ring']) or ('doorbell' in all_t) %}
-                {% set ev_is_person = (not ev_is_chime) and ((ev_t in ['camera_person', 'camera_face']) or ('person' in all_t)) %}
+                {% set ev_t = (state_attr(trigger.entity_id, 'event_type') | default('', true)) if (has_to and trigger.entity_id.startswith('event.')) else '' %}
+                {% set ev_is_chime = ('chime' in trigger.entity_id) or (ev_t in ['doorbell_chime', 'ring']) %}
+                {% set ev_is_person = (not ev_is_chime) and (ev_t in ['camera_person', 'camera_face']) %}
                 {% set ev_is_motion = (not ev_is_chime) and (not ev_is_person) and (ev_t == 'camera_motion') %}
                 {{ has_to
                    and state_changed
                    and (ev_age >= -5) and (ev_age < 30)
                    and (
                      ev_is_chime
-                     or (ev_is_person and allow_person_now)
-                     or (ev_is_motion and allow_general_motion)
+                     or (ev_is_person and (allow_person_now | bool))
+                     or (ev_is_motion and (allow_general_motion | bool))
                    ) }}
               {% endif %}
         sequence:
           - variables:
               trig_ent: "{{ trigger.entity_id }}"
               entry: "{{ cam_map.get(trig_ent, {}) }}"
-              trig_ev_type: "{{ trigger.to_state.attributes.event_type | default('', true) if (trigger.to_state is defined and trigger.to_state is not none) else '' }}"
-              trig_all_ev: "{{ trigger.to_state.attributes.all_event_types | default([], true) if (trigger.to_state is defined and trigger.to_state is not none) else [] }}"
-              is_chime: "{{ ('chime' in trig_ent) or ('visitor' in trig_ent) or (trig_ev_type in ['doorbell_chime', 'ring']) or ('doorbell' in trig_all_ev) }}"
-              is_general_motion_det: "{{ (not is_chime) and ((trigger.id == 'general_motion') or ((trig_ev_type == 'camera_motion') and ('person' not in trig_all_ev))) }}"
-              is_person_det: "{{ (not is_chime) and (not is_general_motion_det) }}"
-              det_sched: "{{ 'Always' if is_chime else (motion_sched if is_general_motion_det else person_sched) }}"
+              trig_ev_type: "{{ (state_attr(trig_ent, 'event_type') | default('', true)) if trig_ent.startswith('event.') else '' }}"
+              is_chime: "{{ ('chime' in trig_ent) or ('visitor' in trig_ent) or (trig_ev_type in ['doorbell_chime', 'ring']) }}"
+              is_general_motion_det: "{{ (not (is_chime | bool)) and ((trigger.id == 'general_motion') or (trig_ev_type == 'camera_motion')) }}"
+              is_person_det: "{{ (not (is_chime | bool)) and (not (is_general_motion_det | bool)) }}"
+              det_sched: "{{ 'Always' if (is_chime | bool) else (motion_sched if (is_general_motion_det | bool) else person_sched) }}"
               use_zoom_lens: >
-                {% set z_rtsp = entry.get('zoom_rtsp', '') %}
-                {% set z_cam = entry.get('zoom_camera', '') %}
-                {% set trk_sw = entry.get('auto_track_switch', '') | string | trim %}
-                {% set trk_ok = (trk_sw | length == 0) or is_state(trk_sw, 'on') %}
-                {{ (not is_general_motion_det) and trk_ok and ((z_rtsp | length > 0) or (z_cam | length > 0)) }}
+                {{ (not (is_general_motion_det | bool))
+                   and ((entry.get('auto_track_switch', '') | string | trim | length == 0)
+                        or is_state(entry.get('auto_track_switch', '') | string | trim, 'on'))
+                   and ((entry.get('zoom_rtsp', '') | length > 0) or (entry.get('zoom_camera', '') | length > 0)) }}
               selected_cam: >
-                {% if use_zoom_lens and (entry.get('zoom_camera', '') | length > 0) %}
+                {% if (use_zoom_lens | bool) and (entry.get('zoom_camera', '') | length > 0) %}
                   {{ entry.get('zoom_camera') }}
-                {% elif is_general_motion_det and (entry.get('wide_camera', '') | length > 0) %}
+                {% elif (is_general_motion_det | bool) and (entry.get('wide_camera', '') | length > 0) %}
                   {{ entry.get('wide_camera') }}
                 {% else %}
                   {{ entry.get('camera', fallback_cam) }}
                 {% endif %}
               selected_rtsp: >
-                {% if use_zoom_lens and (entry.get('zoom_rtsp', '') | length > 0) %}
+                {% if (use_zoom_lens | bool) and (entry.get('zoom_rtsp', '') | length > 0) %}
                   {{ entry.get('zoom_rtsp') }}
-                {% elif is_general_motion_det and (entry.get('wide_rtsp', '') | length > 0) %}
+                {% elif (is_general_motion_det | bool) and (entry.get('wide_rtsp', '') | length > 0) %}
                   {{ entry.get('wide_rtsp') }}
-                {% elif (not use_zoom_lens) and (entry.get('wide_rtsp', '') | length > 0) and (entry.get('auto_track_switch', '') | length > 0) %}
+                {% elif (not (use_zoom_lens | bool)) and (entry.get('wide_rtsp', '') | length > 0) and (entry.get('auto_track_switch', '') | length > 0) %}
                   {{ entry.get('wide_rtsp') }}
                 {% else %}
                   {{ entry.get('rtsp', '') }}
                 {% endif %}
+              selected_rtsp_h264: >
+                {% set h264_map = {
+                  'porch_zoom_hd': 'porch_left',
+                  'porch_wide_4k': 'porch_left',
+                  'porch_zoom': 'porch_left',
+                  'porch_right': 'porch_left',
+                  'grill_zoom_hd': 'grill_corner_left',
+                  'grill_wide_4k': 'grill_corner_left',
+                  'grill_zoom': 'grill_corner_left',
+                  'grill_corner_right': 'grill_corner_left'
+                } %}
+                {{ h264_map.get(selected_rtsp, selected_rtsp) }}
               selected_phys_group: "{{ entry.get('physical_group', '') }}"
               selected_title: "{{ entry.get('title', state_attr(trig_ent, 'friendly_name') | default('Camera')) }}"
               base_corner: "{{ entry.get('default_corner', 'top_right') }}"
@@ -1120,35 +1130,29 @@ actions:
                    and is_state(guest_helper, 'on')
                    and (selected_cam in indoor_cams) }}
               snooze_blocked: >
-                {% if not is_chime and (snooze_ent | string | trim | length > 0) %}
-                  {% set raw_s = states(snooze_ent) %}
-                  {% set smap = (raw_s | from_json({})) if raw_s not in ['unknown', 'unavailable', '', 'none'] else {} %}
-                  {% set exp_cam = smap.get(selected_cam, 0) | float(0) %}
-                  {% set exp_rtsp = smap.get(selected_rtsp, 0) | float(0) %}
-                  {{ (exp_cam > now().timestamp()) or (exp_rtsp > now().timestamp()) }}
-                {% else %}
-                  {{ false }}
-                {% endif %}
+                {% set has_snooze = (not (is_chime | bool)) and (snooze_ent | string | trim | length > 0) %}
+                {% set raw_s = states(snooze_ent) if has_snooze else '' %}
+                {% set smap = (raw_s | from_json({})) if raw_s not in ['unknown', 'unavailable', '', 'none'] else {} %}
+                {{ has_snooze and (((smap.get(selected_cam, 0) | float(0)) > now().timestamp()) or ((smap.get(selected_rtsp, 0) | float(0)) > now().timestamp())) }}
               duplicate_physical_recent: >
                 {%- set ns = namespace(dup=false) -%}
                 {%- if (dedup_sec | int) > 0 -%}
                   {%- set ev_window = [dedup_sec | int, 15] | max -%}
                   {%- for entity, info in cam_map.items() if entity != trig_ent -%}
-                    {%- set allowed_ent = (entity not in motion_sensors_list) or allow_general_motion -%}
+                    {%- set allowed_ent = (entity not in motion_sensors_list) or (allow_general_motion | bool) -%}
                     {%- set same_group = (selected_phys_group | length > 0) and (info.get('physical_group', '') == selected_phys_group) -%}
                     {%- set same_feed = same_group
                                         or (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
                                         or (selected_rtsp | length > 0 and info.get('rtsp', '') == selected_rtsp) -%}
-                    {%- set allow_person_upgrade = is_person_det and (entity in motion_sensors_list) -%}
+                    {%- set allow_person_upgrade = (is_person_det | bool) and (entity in motion_sensors_list) -%}
                     {%- if allowed_ent and same_feed and (not allow_person_upgrade) -%}
                       {%- set s = states[entity] -%}
                       {%- if s -%}
                         {%- if entity.startswith('event.') -%}
                           {%- set ev_ts = as_timestamp(s.state, 0) -%}
                           {%- set ev_t = s.attributes.get('event_type', '') -%}
-                          {%- set all_t = s.attributes.get('all_event_types', []) or [] -%}
-                          {%- set relevant_ev = (ev_t in (['camera_person', 'camera_face', 'doorbell_chime', 'ring'] + (['camera_motion'] if allow_general_motion else [])))
-                                                or ('person' in all_t) or ('doorbell' in all_t) -%}
+                          {%- set relevant_ev = (ev_t in (['camera_person', 'camera_face', 'doorbell_chime', 'ring'] + (['camera_motion'] if (allow_general_motion | bool) else [])))
+                                                or ('chime' in entity) -%}
                           {%- if relevant_ev and ev_ts > 0 and ((as_timestamp(now()) - ev_ts) >= -5) and ((as_timestamp(now()) - ev_ts) < ev_window) -%}
                             {%- set ns.dup = true -%}
                           {%- endif -%}
@@ -1163,7 +1167,7 @@ actions:
               same_cam_binary_entities: >
                 {%- set ns = namespace(ents=[trig_ent]) -%}
                 {%- for entity, info in cam_map.items() if (entity != trig_ent) and (not entity.startswith('event.')) -%}
-                  {%- set allowed_ent = (entity not in motion_sensors_list) or allow_general_motion -%}
+                  {%- set allowed_ent = (entity not in motion_sensors_list) or (allow_general_motion | bool) -%}
                   {%- set same_group = (selected_phys_group | length > 0) and (info.get('physical_group', '') == selected_phys_group) -%}
                   {%- set same_feed = same_group
                                       or (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
@@ -1181,7 +1185,7 @@ actions:
                 {%- set ev_active_win = [motion_hide | int(20), 15] | max -%}
                 {%- for entity in (cam_map.keys() | sort) if entity != trig_ent -%}
                   {%- set info = cam_map.get(entity, {}) -%}
-                  {%- set allowed_ent = (entity not in motion_sensors_list) or allow_general_motion -%}
+                  {%- set allowed_ent = (entity not in motion_sensors_list) or (allow_general_motion | bool) -%}
                   {%- set feed_key = info.get('physical_group', '') if (info.get('physical_group', '') | length > 0) else (info.get('rtsp', '') if (info.get('rtsp', '') | length > 0) else info.get('camera', '')) -%}
                   {%- set same_group = (selected_phys_group | length > 0) and (info.get('physical_group', '') == selected_phys_group) -%}
                   {%- set same_feed = same_group
@@ -1193,18 +1197,27 @@ actions:
                       {%- if entity.startswith('event.') -%}
                         {%- set ev_ts = as_timestamp(s.state, 0) -%}
                         {%- set ev_t = s.attributes.get('event_type', '') -%}
-                        {%- set all_t = s.attributes.get('all_event_types', []) or [] -%}
-                        {%- set relevant_ev = (ev_t in (['camera_person', 'camera_face', 'doorbell_chime', 'ring'] + (['camera_motion'] if allow_general_motion else [])))
-                                              or ('person' in all_t) or ('doorbell' in all_t) or ('chime' in entity) -%}
+                        {%- set relevant_ev = (ev_t in (['camera_person', 'camera_face', 'doorbell_chime', 'ring'] + (['camera_motion'] if (allow_general_motion | bool) else [])))
+                                              or ('chime' in entity) -%}
                         {%- set age = (now_ts - ev_ts) if ev_ts > 0 else 999999 -%}
                         {%- if relevant_ev and (age >= -2) and (age < ev_active_win) and ((age >= 2.0) or (entity < trig_ent)) -%}
-                          {%- set ns.items = ns.items + [info] -%}
+                          {%- set o_is_motion = (entity in motion_sensors_list) or (ev_t == 'camera_motion') -%}
+                          {%- set o_trk_sw = info.get('auto_track_switch', '') | string | trim -%}
+                          {%- set o_use_zoom = (not o_is_motion) and ((o_trk_sw | length == 0) or is_state(o_trk_sw, 'on')) and ((info.get('zoom_rtsp', '') | length > 0) or (info.get('zoom_camera', '') | length > 0)) -%}
+                          {%- set o_rtsp = info.get('zoom_rtsp') if (o_use_zoom and (info.get('zoom_rtsp', '') | length > 0)) else (info.get('wide_rtsp') if (o_is_motion and (info.get('wide_rtsp', '') | length > 0)) else (info.get('wide_rtsp') if ((not o_use_zoom) and (info.get('wide_rtsp', '') | length > 0) and (info.get('auto_track_switch', '') | length > 0)) else info.get('rtsp', ''))) -%}
+                          {%- set o_cam = info.get('zoom_camera') if (o_use_zoom and (info.get('zoom_camera', '') | length > 0)) else (info.get('wide_camera') if (o_is_motion and (info.get('wide_camera', '') | length > 0)) else info.get('camera', '')) -%}
+                          {%- set ns.items = ns.items + [dict(info, rtsp=o_rtsp, camera=o_cam)] -%}
                           {%- if feed_key | length > 0 -%}{%- set ns.feeds = ns.feeds + [feed_key] -%}{%- endif -%}
                         {%- endif -%}
                       {%- elif s.state == 'on' -%}
                         {%- set age = now_ts - as_timestamp(s.last_changed, 0) -%}
                         {%- if (age >= 2.0) or (entity < trig_ent) -%}
-                          {%- set ns.items = ns.items + [info] -%}
+                          {%- set o_is_motion = entity in motion_sensors_list -%}
+                          {%- set o_trk_sw = info.get('auto_track_switch', '') | string | trim -%}
+                          {%- set o_use_zoom = (not o_is_motion) and ((o_trk_sw | length == 0) or is_state(o_trk_sw, 'on')) and ((info.get('zoom_rtsp', '') | length > 0) or (info.get('zoom_camera', '') | length > 0)) -%}
+                          {%- set o_rtsp = info.get('zoom_rtsp') if (o_use_zoom and (info.get('zoom_rtsp', '') | length > 0)) else (info.get('wide_rtsp') if (o_is_motion and (info.get('wide_rtsp', '') | length > 0)) else (info.get('wide_rtsp') if ((not o_use_zoom) and (info.get('wide_rtsp', '') | length > 0) and (info.get('auto_track_switch', '') | length > 0)) else info.get('rtsp', ''))) -%}
+                          {%- set o_cam = info.get('zoom_camera') if (o_use_zoom and (info.get('zoom_camera', '') | length > 0)) else (info.get('wide_camera') if (o_is_motion and (info.get('wide_camera', '') | length > 0)) else info.get('camera', '')) -%}
+                          {%- set ns.items = ns.items + [dict(info, rtsp=o_rtsp, camera=o_cam)] -%}
                           {%- if feed_key | length > 0 -%}{%- set ns.feeds = ns.feeds + [feed_key] -%}{%- endif -%}
                         {%- endif -%}
                       {%- endif -%}
@@ -1293,6 +1306,22 @@ actions:
                   {% endif %}
                 {% endif %}
                 {{ ns.ids }}
+              legacy_h264_targets: >
+                {%- set ns = namespace(ids=[]) -%}
+                {%- for tid in (target_app_ids if target_app_ids is iterable else []) -%}
+                  {%- set vc = namespace(val=999) -%}
+                  {%- for item in fleet if item.get('app_id', '') == tid -%}
+                    {%- set vc.val = state_attr(item.get('sensor', ''), 'version_code') | int(0) -%}
+                  {%- endfor -%}
+                  {%- if tid == 'SABRTV01' -%}
+                    {%- set vc.val = state_attr('sensor.quickbars_sabrinas_google_tv', 'version_code') | int(0) -%}
+                  {%- endif -%}
+                  {%- if vc.val < 55 -%}
+                    {%- set ns.ids = ns.ids + [tid] -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {{ ns.ids }}
+              modern_targets: "{{ target_app_ids | reject('in', legacy_h264_targets) | list }}"
               eff_size: "{{ helper_size if (helper_size | length > 0) else (chime_size if is_chime else motion_size) }}"
               eff_quad_size: "{{ helper_size if (helper_size in ['small', 'medium', 'large', 'xl', 'fullscreen']) else 'large' }}"
               eff_split_size: "{{ 'large' if helper_size == 'fullscreen' else (helper_size if (helper_size | length > 0) else 'small') }}"
@@ -1353,7 +1382,7 @@ actions:
                 {% endif %}
 
           - condition: template
-            value_template: "{{ (not guest_blocked) and (not snooze_blocked) and (not duplicate_physical_recent) and (target_app_ids | length > 0) }}"
+            value_template: "{{ (not (guest_blocked | bool)) and (not (snooze_blocked | bool)) and (not (duplicate_physical_recent | bool)) and (target_app_ids | length > 0) }}"
 
           - choose:
               - conditions:
@@ -1453,8 +1482,16 @@ actions:
                 sequence:
                   - variables:
                       first_other: "{{ other_active_entries[0] }}"
+                      h264_stream_map:
+                        porch_zoom_hd: porch_left
+                        porch_wide_4k: porch_left
+                        porch_zoom: porch_left
+                        porch_right: porch_left
+                        grill_zoom_hd: grill_corner_left
+                        grill_wide_4k: grill_corner_left
+                        grill_zoom: grill_corner_left
+                        grill_corner_right: grill_corner_left
                       dock_cams: >
-                        {% set list_cams = [] %}
                         {% set o_rtsp = first_other.get('rtsp', '') %}
                         {% set o_cam = first_other.get('camera', '') %}
                         {% set o_title = first_other.get('title', 'Camera 1') %}
@@ -1471,74 +1508,205 @@ actions:
                           {% set item2 = dict(item2, camera_entity=selected_cam) %}
                         {% endif %}
                         {{ [item1, item2] }}
-                  - event: quickbars.open
-                    event_data:
-                      target_ids: "{{ target_app_ids }}"
-                      cameras: "{{ dock_cams }}"
-                      layout: side_by_side
-                      position: top_right
-                      slot: "TOP_RIGHT"
-                      size: "{{ eff_split_size }}"
-                      camera_title: "2-Cam Split Dock"
-                      auto_hide: "{{ [eff_auto_hide | int, 30] | max }}"
-                      show_title: !input show_title
-                      show_live_badge: "{{ show_live_flag }}"
-                      show_timestamp: "{{ show_ts_flag }}"
-                      show_countdown_bar: "{{ show_bar_flag }}"
-                      border_color: "{{ eff_border }}"
-                      border_width_dp: "{{ border_w | int }}"
-                      corner_radius_dp: "{{ corner_r | int }}"
-                      opacity: "{{ eff_opacity | float }}"
-                      fade_to_opacity: "{{ eff_fade_end }}"
-                      margin_dp: "{{ edge_margin | int }}"
-                      show_toast: "{{ show_toast_flag }}"
-                      allow_multiple: false
-                      mute_audio: "{{ eff_mute }}"
-                      rtsp_transport: !input rtsp_transport
-                      rtsp_latency: !input rtsp_latency
-                      software_decoder: !input software_decoder
-                      on_retrigger: extend
-                      auto_close_on_sleep: !input auto_close_on_sleep
-                      subtitle_safe: "{{ subtitle_safe_flag }}"
-                      priority: "{{ eff_prio }}"
-                      speak_text: "{{ eff_speak }}"
+                      dock_cams_h264: >
+                        {% set o_rtsp = h264_stream_map.get(first_other.get('rtsp', ''), first_other.get('rtsp', '')) %}
+                        {% set o_cam = first_other.get('camera', '') %}
+                        {% set o_title = first_other.get('title', 'Camera 1') %}
+                        {% set item1 = {'title': o_title, 'snapshot_entity': o_cam} %}
+                        {% if o_rtsp | length > 0 %}
+                          {% set item1 = dict(item1, rtsp_url='rtsp://' ~ go2rtc_host ~ '/' ~ o_rtsp) %}
+                        {% elif o_cam | length > 0 %}
+                          {% set item1 = dict(item1, camera_entity=o_cam) %}
+                        {% endif %}
+                        {% set item2 = {'title': selected_title, 'snapshot_entity': selected_cam} %}
+                        {% if selected_rtsp_h264 | length > 0 %}
+                          {% set item2 = dict(item2, rtsp_url='rtsp://' ~ go2rtc_host ~ '/' ~ selected_rtsp_h264) %}
+                        {% elif selected_cam | length > 0 %}
+                          {% set item2 = dict(item2, camera_entity=selected_cam) %}
+                        {% endif %}
+                        {{ [item1, item2] }}
+                  - if:
+                      - condition: template
+                        value_template: "{{ (modern_targets | length > 0) or (legacy_h264_targets | length == 0) }}"
+                    then:
+                      - event: quickbars.open
+                        event_data:
+                          target_ids: "{{ modern_targets if (legacy_h264_targets | length > 0) else target_app_ids }}"
+                          cameras: "{{ dock_cams }}"
+                          layout: side_by_side
+                          position: top_right
+                          slot: "TOP_RIGHT"
+                          size: "{{ eff_split_size }}"
+                          camera_title: "2-Cam Split Dock"
+                          auto_hide: "{{ [eff_auto_hide | int, 30] | max }}"
+                          show_title: !input show_title
+                          show_live_badge: "{{ show_live_flag }}"
+                          show_timestamp: "{{ show_ts_flag }}"
+                          show_countdown_bar: "{{ show_bar_flag }}"
+                          border_color: "{{ eff_border }}"
+                          border_width_dp: "{{ border_w | int }}"
+                          corner_radius_dp: "{{ corner_r | int }}"
+                          opacity: "{{ eff_opacity | float }}"
+                          fade_to_opacity: "{{ eff_fade_end }}"
+                          margin_dp: "{{ edge_margin | int }}"
+                          show_toast: "{{ show_toast_flag }}"
+                          allow_multiple: false
+                          mute_audio: "{{ eff_mute }}"
+                          rtsp_transport: !input rtsp_transport
+                          rtsp_latency: !input rtsp_latency
+                          software_decoder: !input software_decoder
+                          on_retrigger: extend
+                          auto_close_on_sleep: !input auto_close_on_sleep
+                          subtitle_safe: "{{ subtitle_safe_flag }}"
+                          priority: "{{ eff_prio }}"
+                          speak_text: "{{ eff_speak }}"
+                  - if:
+                      - condition: template
+                        value_template: "{{ legacy_h264_targets | length > 0 }}"
+                    then:
+                      - event: quickbars.open
+                        event_data:
+                          target_ids: "{{ legacy_h264_targets }}"
+                          cameras: "{{ dock_cams_h264 }}"
+                          layout: side_by_side
+                          position: top_right
+                          slot: "TOP_RIGHT"
+                          size: "{{ eff_split_size }}"
+                          camera_title: "2-Cam Split Dock"
+                          auto_hide: "{{ [eff_auto_hide | int, 30] | max }}"
+                          show_title: !input show_title
+                          show_live_badge: "{{ show_live_flag }}"
+                          show_timestamp: "{{ show_ts_flag }}"
+                          show_countdown_bar: "{{ show_bar_flag }}"
+                          border_color: "{{ eff_border }}"
+                          border_width_dp: "{{ border_w | int }}"
+                          corner_radius_dp: "{{ corner_r | int }}"
+                          opacity: "{{ eff_opacity | float }}"
+                          fade_to_opacity: "{{ eff_fade_end }}"
+                          margin_dp: "{{ edge_margin | int }}"
+                          show_toast: "{{ show_toast_flag }}"
+                          allow_multiple: false
+                          mute_audio: "{{ eff_mute }}"
+                          rtsp_transport: !input rtsp_transport
+                          rtsp_latency: !input rtsp_latency
+                          software_decoder: !input software_decoder
+                          on_retrigger: extend
+                          auto_close_on_sleep: !input auto_close_on_sleep
+                          subtitle_safe: "{{ subtitle_safe_flag }}"
+                          priority: "{{ eff_prio }}"
+                          speak_text: "{{ eff_speak }}"
               - conditions:
                   - condition: template
                     value_template: "{{ selected_rtsp | length > 0 }}"
                 sequence:
-                  - event: quickbars.open
-                    event_data:
-                      target_ids: "{{ target_app_ids }}"
-                      rtsp_url: "rtsp://{{ go2rtc_host }}/{{ selected_rtsp }}"
-                      snapshot_entity: "{{ eff_snap }}"
-                      position: "{{ resolved_corner }}"
-                      size: "{{ eff_size }}"
-                      aspect_ratio: !input aspect_ratio
-                      auto_hide: "{{ open_auto_hide | int }}"
-                      show_title: !input show_title
-                      camera_title: "{{ selected_title }}"
-                      show_live_badge: "{{ show_live_flag }}"
-                      show_timestamp: "{{ show_ts_flag }}"
-                      show_countdown_bar: "{{ show_bar_flag }}"
-                      border_color: "{{ eff_border }}"
-                      border_width_dp: "{{ border_w | int }}"
-                      corner_radius_dp: "{{ corner_r | int }}"
-                      opacity: "{{ eff_opacity | float }}"
-                      fade_to_opacity: "{{ eff_fade_end }}"
-                      margin_dp: "{{ edge_margin | int }}"
-                      show_toast: "{{ show_toast_flag }}"
-                      allow_multiple: "{{ allow_multi_flag }}"
-                      mute_audio: "{{ eff_mute }}"
-                      rtsp_transport: !input rtsp_transport
-                      rtsp_latency: !input rtsp_latency
-                      software_decoder: !input software_decoder
-                      on_retrigger: !input on_retrigger
-                      auto_close_on_sleep: !input auto_close_on_sleep
-                      subtitle_safe: "{{ subtitle_safe_flag }}"
-                      priority: "{{ eff_prio }}"
-                      speak_text: "{{ eff_speak }}"
-                      cid: "{{ pip_cid }}"
-                      actions: "{{ pip_actions }}"
+                  - if:
+                      - condition: template
+                        value_template: "{{ (selected_rtsp != selected_rtsp_h264) and (legacy_h264_targets | length > 0) }}"
+                    then:
+                      - if:
+                          - condition: template
+                            value_template: "{{ modern_targets | length > 0 }}"
+                        then:
+                          - event: quickbars.open
+                            event_data:
+                              target_ids: "{{ modern_targets }}"
+                              rtsp_url: "rtsp://{{ go2rtc_host }}/{{ selected_rtsp }}"
+                              snapshot_entity: "{{ eff_snap }}"
+                              position: "{{ resolved_corner }}"
+                              size: "{{ eff_size }}"
+                              aspect_ratio: !input aspect_ratio
+                              auto_hide: "{{ open_auto_hide | int }}"
+                              show_title: !input show_title
+                              camera_title: "{{ selected_title }}"
+                              show_live_badge: "{{ show_live_flag }}"
+                              show_timestamp: "{{ show_ts_flag }}"
+                              show_countdown_bar: "{{ show_bar_flag }}"
+                              border_color: "{{ eff_border }}"
+                              border_width_dp: "{{ border_w | int }}"
+                              corner_radius_dp: "{{ corner_r | int }}"
+                              opacity: "{{ eff_opacity | float }}"
+                              fade_to_opacity: "{{ eff_fade_end }}"
+                              margin_dp: "{{ edge_margin | int }}"
+                              show_toast: "{{ show_toast_flag }}"
+                              allow_multiple: "{{ allow_multi_flag }}"
+                              mute_audio: "{{ eff_mute }}"
+                              rtsp_transport: !input rtsp_transport
+                              rtsp_latency: !input rtsp_latency
+                              software_decoder: !input software_decoder
+                              on_retrigger: !input on_retrigger
+                              auto_close_on_sleep: !input auto_close_on_sleep
+                              subtitle_safe: "{{ subtitle_safe_flag }}"
+                              priority: "{{ eff_prio }}"
+                              speak_text: "{{ eff_speak }}"
+                              cid: "{{ pip_cid }}"
+                              actions: "{{ pip_actions }}"
+                      - event: quickbars.open
+                        event_data:
+                          target_ids: "{{ legacy_h264_targets }}"
+                          rtsp_url: "rtsp://{{ go2rtc_host }}/{{ selected_rtsp_h264 }}"
+                          snapshot_entity: "{{ eff_snap }}"
+                          position: "{{ resolved_corner }}"
+                          size: "{{ eff_size }}"
+                          aspect_ratio: !input aspect_ratio
+                          auto_hide: "{{ open_auto_hide | int }}"
+                          show_title: !input show_title
+                          camera_title: "{{ selected_title }}"
+                          show_live_badge: "{{ show_live_flag }}"
+                          show_timestamp: "{{ show_ts_flag }}"
+                          show_countdown_bar: "{{ show_bar_flag }}"
+                          border_color: "{{ eff_border }}"
+                          border_width_dp: "{{ border_w | int }}"
+                          corner_radius_dp: "{{ corner_r | int }}"
+                          opacity: "{{ eff_opacity | float }}"
+                          fade_to_opacity: "{{ eff_fade_end }}"
+                          margin_dp: "{{ edge_margin | int }}"
+                          show_toast: "{{ show_toast_flag }}"
+                          allow_multiple: "{{ allow_multi_flag }}"
+                          mute_audio: "{{ eff_mute }}"
+                          rtsp_transport: !input rtsp_transport
+                          rtsp_latency: !input rtsp_latency
+                          software_decoder: !input software_decoder
+                          on_retrigger: !input on_retrigger
+                          auto_close_on_sleep: !input auto_close_on_sleep
+                          subtitle_safe: "{{ subtitle_safe_flag }}"
+                          priority: "{{ eff_prio }}"
+                          speak_text: "{{ eff_speak }}"
+                          cid: "{{ pip_cid }}"
+                          actions: "{{ pip_actions }}"
+                    else:
+                      - event: quickbars.open
+                        event_data:
+                          target_ids: "{{ target_app_ids }}"
+                          rtsp_url: "rtsp://{{ go2rtc_host }}/{{ selected_rtsp }}"
+                          snapshot_entity: "{{ eff_snap }}"
+                          position: "{{ resolved_corner }}"
+                          size: "{{ eff_size }}"
+                          aspect_ratio: !input aspect_ratio
+                          auto_hide: "{{ open_auto_hide | int }}"
+                          show_title: !input show_title
+                          camera_title: "{{ selected_title }}"
+                          show_live_badge: "{{ show_live_flag }}"
+                          show_timestamp: "{{ show_ts_flag }}"
+                          show_countdown_bar: "{{ show_bar_flag }}"
+                          border_color: "{{ eff_border }}"
+                          border_width_dp: "{{ border_w | int }}"
+                          corner_radius_dp: "{{ corner_r | int }}"
+                          opacity: "{{ eff_opacity | float }}"
+                          fade_to_opacity: "{{ eff_fade_end }}"
+                          margin_dp: "{{ edge_margin | int }}"
+                          show_toast: "{{ show_toast_flag }}"
+                          allow_multiple: "{{ allow_multi_flag }}"
+                          mute_audio: "{{ eff_mute }}"
+                          rtsp_transport: !input rtsp_transport
+                          rtsp_latency: !input rtsp_latency
+                          software_decoder: !input software_decoder
+                          on_retrigger: !input on_retrigger
+                          auto_close_on_sleep: !input auto_close_on_sleep
+                          subtitle_safe: "{{ subtitle_safe_flag }}"
+                          priority: "{{ eff_prio }}"
+                          speak_text: "{{ eff_speak }}"
+                          cid: "{{ pip_cid }}"
+                          actions: "{{ pip_actions }}"
               - conditions:
                   - condition: template
                     value_template: "{{ selected_cam | length > 0 }}"

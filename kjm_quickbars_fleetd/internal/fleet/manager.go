@@ -285,6 +285,9 @@ func (m *Manager) OnStateChanged(entityID string, newState, oldState *ha.State) 
 		if entityID != dev.SensorEntity && entityID != dev.ADBMediaPlayer {
 			continue
 		}
+		if m.pendingRebind[dev.ID] && !m.isDevicePlayingPlexLocked(dev) && m.exitedPlexTransitionLocked(dev, entityID, oldState, newState) {
+			m.lastRebindAt[dev.ID] = time.Time{}
+		}
 		if !m.shouldAutoRebindLocked(dev, oldState, newState) {
 			continue
 		}
@@ -314,6 +317,24 @@ func (m *Manager) OnStateChanged(entityID string, newState, oldState *ha.State) 
 		}
 		obs(entityID, newState.State, oldStr)
 	}
+}
+
+func (m *Manager) exitedPlexTransitionLocked(dev DeviceConfig, entityID string, oldState, newState *ha.State) bool {
+	if oldState == nil || newState == nil {
+		return false
+	}
+	if entityID == dev.SensorEntity {
+		oldFg := strings.ToLower(stringAttr(oldState.Attributes, "foreground_app"))
+		newFg := strings.ToLower(stringAttr(newState.Attributes, "foreground_app"))
+		return strings.Contains(oldFg, "plex") && !strings.Contains(newFg, "plex")
+	}
+	if entityID == dev.ADBMediaPlayer {
+		oldApp := strings.ToLower(stringAttr(oldState.Attributes, "app_id") + " " + stringAttr(oldState.Attributes, "app_name"))
+		newApp := strings.ToLower(stringAttr(newState.Attributes, "app_id") + " " + stringAttr(newState.Attributes, "app_name"))
+		return (strings.EqualFold(oldState.State, "playing") && !strings.EqualFold(newState.State, "playing") && strings.Contains(oldApp, "plex")) ||
+			(strings.Contains(oldApp, "plex") && !strings.Contains(newApp, "plex"))
+	}
+	return false
 }
 
 func (m *Manager) shouldAutoRebindLocked(dev DeviceConfig, oldState, newState *ha.State) bool {
@@ -574,12 +595,16 @@ func (m *Manager) rebindDevice(ctx context.Context, dev DeviceConfig, force bool
 
 	switch {
 	case strings.Contains(out, "SKIP_ASLEEP"):
+		m.mu.Lock()
+		m.lastRebindAt[dev.ID] = time.Now()
+		m.mu.Unlock()
 		res.OK = true
 		res.Status = "skipped_asleep"
 		m.recordAction(dev.ID, "rebind skipped on-device: asleep")
 	case strings.Contains(out, "DEFER_PLEX"):
 		m.mu.Lock()
 		m.pendingRebind[dev.ID] = true
+		m.lastRebindAt[dev.ID] = time.Now()
 		m.mu.Unlock()
 		res.OK = true
 		res.Status = "deferred_plex"

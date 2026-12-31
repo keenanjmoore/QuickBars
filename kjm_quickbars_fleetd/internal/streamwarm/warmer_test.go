@@ -405,3 +405,91 @@ func TestDynamicNestFrameRefreshAndTimeoutHandling(t *testing.T) {
 	mu.Unlock()
 	t.Fatalf("expected warm dynamic nest_garage_raw frame refresher calls >= 2, got calls=%d stats=%+v", calls, w.SnapshotStats())
 }
+
+func TestGetFrameSingleflightAndRateLimitCooldown(t *testing.T) {
+	fakeJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0xFF, 0xD9}
+	var (
+		mu        sync.Mutex
+		hits      = map[string]int{}
+		rateHits  = 0
+	)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		src := r.URL.Query().Get("src")
+		switch r.URL.Path {
+		case "/api/frame.jpeg":
+			mu.Lock()
+			hits[src]++
+			mu.Unlock()
+			if src == "nest_backyard_raw" {
+				time.Sleep(150 * time.Millisecond)
+			}
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(fakeJPEG)
+		case "/api/webrtc":
+			mu.Lock()
+			rateHits++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, "429 RESOURCE_EXHAUSTED")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer apiSrv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := New(ctx, Config{
+		Go2RTCAPIBase:     apiSrv.URL,
+		PersistentStreams: []string{},
+		AnyTVAwake:        func() bool { return true },
+		Logger:            slog.Default(),
+	})
+
+	// 6 concurrent cold GetFrame callers for the same stream should coalesce into 1 upstream call.
+	var wg sync.WaitGroup
+	errs := make([]error, 6)
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			jpg, _, err := w.GetFrame(ctx, "nest_backyard")
+			if err == nil && !IsValidJPEG(jpg) {
+				err = fmt.Errorf("invalid jpeg")
+			}
+			errs[idx] = err
+		}(i)
+	}
+	wg.Wait()
+	for i, e := range errs {
+		if e != nil {
+			t.Fatalf("concurrent GetFrame[%d] err=%v", i, e)
+		}
+	}
+	mu.Lock()
+	gotCalls := hits["nest_backyard_raw"]
+	mu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("expected single-flight GetFrame to call upstream once, got %d", gotCalls)
+	}
+
+	// Nest 429 triggers 60s rate-limit cooldown blocking repeated WebRTC and frame calls.
+	code, _, _, err := w.ProxyWebRTC(ctx, "nest_driveway", "application/sdp", []byte("v=0\r\n"))
+	if err != nil || code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on first call, got code=%d err=%v", code, err)
+	}
+	code2, _, _, err := w.ProxyWebRTC(ctx, "nest_driveway", "application/sdp", []byte("v=0\r\n"))
+	if err != nil || code2 != http.StatusTooManyRequests {
+		t.Fatalf("expected immediate 429 cooldown response, got code=%d err=%v", code2, err)
+	}
+	mu.Lock()
+	gotRateHits := rateHits
+	mu.Unlock()
+	if gotRateHits != 1 {
+		t.Fatalf("expected second WebRTC call during 429 cooldown to short-circuit, got upstream hits=%d", gotRateHits)
+	}
+	if _, _, err := w.GetFrame(ctx, "nest_driveway"); err == nil {
+		t.Fatal("expected GetFrame during active 429 cooldown to fail fast")
+	}
+}

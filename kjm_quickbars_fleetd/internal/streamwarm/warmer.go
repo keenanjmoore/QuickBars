@@ -25,6 +25,7 @@ const (
 	DefaultPrewarmTTL        = 90 * time.Second
 	DefaultFailCooldown      = 10 * time.Minute
 	DefaultTransientCooldown = 45 * time.Second
+	DefaultRateLimitCooldown = 60 * time.Second
 	DefaultNestWHEPTimeout   = 12 * time.Second
 	DefaultNestFrameTimeout  = 6500 * time.Millisecond
 	DefaultFrameMaxAge       = 15 * time.Second
@@ -32,6 +33,9 @@ const (
 	DefaultRTSPReadDead      = 45 * time.Second
 	DefaultOPTIONSKeepalv    = 25 * time.Second
 )
+
+// ErrRateLimited indicates upstream Nest SDM returned HTTP 429 / RESOURCE_EXHAUSTED and cooldown is active.
+var ErrRateLimited = errors.New("stream temporarily rate-limited (429 cooldown)")
 
 // DefaultPersistentStreams are kept permanently warm on 127.0.0.1:8554 so Reolink sub-streams
 // and TrackMix H.265 1080p telephoto zoom feeds immediately deliver an IDR keyframe + cached JPEG.
@@ -66,6 +70,12 @@ type frameEntry struct {
 	fetchedAt time.Time
 }
 
+type inflightFrame struct {
+	done chan struct{}
+	data []byte
+	err  error
+}
+
 type streamWorker struct {
 	stream     string
 	persistent bool
@@ -89,10 +99,12 @@ type Warmer struct {
 
 	rootCtx context.Context
 
-	mu            sync.RWMutex
-	workers       map[string]*streamWorker
-	frames        map[string]frameEntry
-	cooldownUntil map[string]time.Time
+	mu             sync.RWMutex
+	workers        map[string]*streamWorker
+	frames         map[string]frameEntry
+	inflightFrames map[string]*inflightFrame
+	cooldownUntil  map[string]time.Time
+	rateLimitUntil map[string]time.Time
 }
 
 // New creates and starts a Warmer tied to ctx.
@@ -139,9 +151,11 @@ func New(ctx context.Context, cfg Config) *Warmer {
 		frameClient:       &http.Client{Timeout: 7500 * time.Millisecond},
 		webrtcClient:      &http.Client{Timeout: 15 * time.Second},
 		rootCtx:           ctx,
-		workers:           make(map[string]*streamWorker),
-		frames:            make(map[string]frameEntry),
-		cooldownUntil:     make(map[string]time.Time),
+		workers:        make(map[string]*streamWorker),
+		frames:         make(map[string]frameEntry),
+		inflightFrames: make(map[string]*inflightFrame),
+		cooldownUntil:  make(map[string]time.Time),
+		rateLimitUntil: make(map[string]time.Time),
 	}
 
 	for _, s := range w.persistentStreams {
@@ -394,8 +408,8 @@ func (w *Warmer) SnapshotStats() Stats {
 	}
 }
 
-// GetFrame returns a valid JPEG snapshot from the RAM cache (<2ms when fresh) or falls back
-// to go2rtc `/api/frame.jpeg?src=<stream>`.
+// GetFrame returns a valid JPEG snapshot from the RAM cache (<2ms when fresh) or coalesces
+// concurrent misses into a single upstream go2rtc `/api/frame.jpeg?src=<stream>` request.
 func (w *Warmer) GetFrame(ctx context.Context, stream string) (data []byte, hit bool, err error) {
 	if !IsValidStreamName(stream) {
 		return nil, false, fmt.Errorf("invalid stream name %q", stream)
@@ -423,14 +437,46 @@ func (w *Warmer) GetFrame(ctx context.Context, stream string) (data []byte, hit 
 	}
 	w.mu.RUnlock()
 
-	jpegBytes, fetchErr := w.fetchJPEG(ctx, mapped)
+	if strings.HasPrefix(mapped, "nest_") && w.isRateLimited(mapped) {
+		return nil, false, ErrRateLimited
+	}
+
+	w.mu.Lock()
+	if w.inflightFrames == nil {
+		w.inflightFrames = make(map[string]*inflightFrame)
+	}
+	if existing, ok := w.inflightFrames[mapped]; ok {
+		w.mu.Unlock()
+		select {
+		case <-existing.done:
+			if existing.err != nil {
+				return nil, false, existing.err
+			}
+			cp := make([]byte, len(existing.data))
+			copy(cp, existing.data)
+			return cp, false, nil
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
+	}
+	call := &inflightFrame{done: make(chan struct{})}
+	w.inflightFrames[mapped] = call
+	w.mu.Unlock()
+
+	jpegBytes, fetchErr := w.fetchJPEG(w.rootCtx, mapped)
+	w.mu.Lock()
+	delete(w.inflightFrames, mapped)
+	if fetchErr == nil {
+		w.frames[mapped] = frameEntry{data: jpegBytes, fetchedAt: time.Now()}
+	}
+	w.mu.Unlock()
+	call.data = jpegBytes
+	call.err = fetchErr
+	close(call.done)
+
 	if fetchErr != nil {
 		return nil, false, fetchErr
 	}
-	w.mu.Lock()
-	w.frames[mapped] = frameEntry{data: jpegBytes, fetchedAt: time.Now()}
-	w.mu.Unlock()
-
 	cp := make([]byte, len(jpegBytes))
 	copy(cp, jpegBytes)
 	return cp, false, nil
@@ -439,7 +485,7 @@ func (w *Warmer) GetFrame(ctx context.Context, stream string) (data []byte, hit 
 // ProxyWebRTC validates stream, maps `nest_*` -> `nest_*_raw` (and downgrades HEVC HD streams to
 // H.264 sub-streams when legacy clients omit H265/90000), forwards the WHEP SDP offer
 // to go2rtc `/api/webrtc?src=<mapped>`, and only starts a 90s Nest pre-warm AFTER a 2xx handshake
-// (setting a 10m failure cooldown on 4xx/5xx so offline SDM cameras are not retried aggressively).
+// (setting a 60s 429 cooldown on rate-limit errors or 10m failure cooldown on other errors).
 func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, offerBody []byte) (int, string, []byte, error) {
 	if !IsValidStreamName(stream) {
 		return http.StatusBadRequest, "text/plain", nil, fmt.Errorf("invalid stream name %q", stream)
@@ -447,6 +493,9 @@ func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, of
 	mapped := MapWebRTCStreamForOffer(stream, offerBody)
 	if ctx == nil {
 		ctx = w.rootCtx
+	}
+	if strings.HasPrefix(mapped, "nest_") && w.isRateLimited(mapped) {
+		return http.StatusTooManyRequests, "text/plain", []byte("Nest SDM 429 cooldown active"), nil
 	}
 	if strings.TrimSpace(contentType) == "" {
 		contentType = "application/sdp"
@@ -486,6 +535,8 @@ func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, of
 	if strings.HasPrefix(mapped, "nest_") {
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			_, _ = w.Prewarm(mapped, DefaultPrewarmTTL)
+		} else if isRateLimitResponse(resp.StatusCode, respBody) {
+			w.recordRateLimit(mapped, DefaultRateLimitCooldown)
 		} else if resp.StatusCode >= 400 {
 			w.recordPrewarmFailure(mapped)
 		}
@@ -495,6 +546,44 @@ func (w *Warmer) ProxyWebRTC(ctx context.Context, stream, contentType string, of
 		respCT = "application/sdp"
 	}
 	return resp.StatusCode, respCT, respBody, nil
+}
+
+func isRateLimitResponse(status int, body []byte) bool {
+	if status == http.StatusTooManyRequests {
+		return true
+	}
+	if status < 400 || len(body) == 0 {
+		return false
+	}
+	upper := strings.ToUpper(string(body))
+	return strings.Contains(upper, "429") ||
+		strings.Contains(upper, "RESOURCE_EXHAUSTED") ||
+		strings.Contains(upper, "TOO MANY REQUESTS")
+}
+
+func (w *Warmer) isRateLimited(stream string) bool {
+	now := time.Now()
+	w.mu.RLock()
+	until, ok := w.rateLimitUntil[stream]
+	w.mu.RUnlock()
+	return ok && now.Before(until)
+}
+
+func (w *Warmer) recordRateLimit(stream string, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	w.mu.Lock()
+	if w.rateLimitUntil == nil {
+		w.rateLimitUntil = make(map[string]time.Time)
+	}
+	w.rateLimitUntil[stream] = time.Now().Add(d)
+	w.cooldownUntil[stream] = time.Now().Add(d)
+	existing := w.workers[stream]
+	w.mu.Unlock()
+	if existing != nil && !existing.persistent {
+		existing.cancel()
+	}
 }
 
 func (w *Warmer) recordPrewarmFailure(stream string) {
@@ -546,6 +635,11 @@ func (w *Warmer) fetchJPEG(ctx context.Context, stream string) ([]byte, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if strings.HasPrefix(stream, "nest_") && isRateLimitResponse(resp.StatusCode, errBody) {
+			w.recordRateLimit(stream, DefaultRateLimitCooldown)
+			return nil, fmt.Errorf("%w: HTTP %d", ErrRateLimited, resp.StatusCode)
+		}
 		return nil, fmt.Errorf("go2rtc frame HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
