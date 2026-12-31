@@ -17,6 +17,12 @@ class QuickBarsOpenHandler : dev.trooped.tvquickbars.ha.ws.WsHandler {
     }
 
     override fun handle(event: JSONObject, ctx: HaClientBridge) {
+        val eventCtxId = event.optJSONObject("context")?.optString("id", "")
+        if (isDuplicateEventContextId(eventCtxId)) {
+            Log.d(TAG, "Ignoring duplicate quickbars.open delivery for context=$eventCtxId")
+            return
+        }
+
         val context = ctx.getContext() ?: run {
             Log.w(TAG, "Cannot handle event: Context is not available.")
             return
@@ -172,6 +178,28 @@ class QuickBarsOpenHandler : dev.trooped.tvquickbars.ha.ws.WsHandler {
 
     internal companion object {
         private val FADE_KEYS = listOf("fade_to_opacity", "fade_end_opacity")
+        private val recentContextIds = LinkedHashSet<String>()
+
+        /**
+         * Tracks recently dispatched Home Assistant event `context.id` ULIDs (bounded at 64 entries)
+         * so duplicate WebSocket deliveries of the same event do not double-trigger `OPEN_PIP`.
+         */
+        internal fun isDuplicateEventContextId(ctxId: String?): Boolean {
+            val clean = ctxId?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) } ?: return false
+            synchronized(recentContextIds) {
+                if (!recentContextIds.add(clean)) {
+                    return true
+                }
+                if (recentContextIds.size > 64) {
+                    val it = recentContextIds.iterator()
+                    if (it.hasNext()) {
+                        it.next()
+                        it.remove()
+                    }
+                }
+                return false
+            }
+        }
 
         /**
          * Parses target end-of-display fade opacity (`0.15..1.0`) from `fade_to_opacity` /

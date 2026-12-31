@@ -79,7 +79,8 @@ class HomeAssistantClient(
 ) {
     private val client = SharedHttpClients.webSocket
     @Volatile private var webSocket: WebSocket? = null
-    private val nextCommandId = AtomicInteger(2)
+    private val nextCommandId = AtomicInteger(1)
+    private val sendLock = Any()
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     @Volatile var lastPongElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
         private set
@@ -117,7 +118,9 @@ class HomeAssistantClient(
             this@HomeAssistantClient.fireEvent(type, data)
 
         override fun send(obj: JSONObject): Boolean =
-            webSocket?.send(obj.toString()) ?: false
+            synchronized(sendLock) {
+                webSocket?.send(obj.toString()) ?: false
+            }
 
         override fun nextId(): Int = nextCommandId.getAndIncrement()
 
@@ -224,15 +227,24 @@ class HomeAssistantClient(
         if (changed) manager.saveEntities(saved)       // overwrite in prefs
     }
 
+    private fun sendNumberedCommand(targetWs: WebSocket? = webSocket, buildMsg: (Int) -> JSONObject): Boolean {
+        val ws = targetWs ?: return false
+        return synchronized(sendLock) {
+            val id = nextCommandId.getAndIncrement()
+            ws.send(buildMsg(id).toString())
+        }
+    }
+
     fun fireEvent(eventType: String, data: JSONObject): Boolean {
         if (_connectionState.value !is ConnectionState.Connected) return false
-        val msg = JSONObject().apply {
-            put("id", nextCommandId.getAndIncrement())
-            put("type", "fire_event")
-            put("event_type", eventType)
-            put("event_data", data)
+        return sendNumberedCommand { id ->
+            JSONObject().apply {
+                put("id", id)
+                put("type", "fire_event")
+                put("event_type", eventType)
+                put("event_data", data)
+            }
         }
-        return webSocket?.send(msg.toString()) ?: false
     }
 
     /**
@@ -483,13 +495,13 @@ class HomeAssistantClient(
             return
         }
 
-        val commandId = nextCommandId.getAndIncrement()
-
-        val serviceCallMessage = buildCallServiceMessage(commandId, domain, service, entityId, data)
-
-        val sent = webSocket?.send(serviceCallMessage.toString()) ?: false
+        var assignedId = -1
+        val sent = sendNumberedCommand { id ->
+            assignedId = id
+            buildCallServiceMessage(id, domain, service, entityId, data)
+        }
         if (!sent) {
-            Log.w(TAG, "callService send returned false for id=$commandId")
+            Log.w(TAG, "callService send returned false for id=$assignedId")
         }
     }
 
@@ -509,16 +521,16 @@ class HomeAssistantClient(
             return false
         }
 
-        try {
-            val pingId = nextCommandId.getAndIncrement()
-            val pingMessage = JSONObject().apply {
-                put("id", pingId)
-                put("type", "ping")
+        return try {
+            sendNumberedCommand { id ->
+                JSONObject().apply {
+                    put("id", id)
+                    put("type", "ping")
+                }
             }
-            return webSocket?.send(pingMessage.toString()) ?: false
         } catch (e: Exception) {
             Log.e(TAG, "Error sending ping", e)
-            return false
+            false
         }
     }
 
@@ -570,7 +582,6 @@ class HomeAssistantClient(
                 "auth_ok" -> {
                     lastPongElapsedMs = android.os.SystemClock.elapsedRealtime()
                     subscribeEntitiesHandler.clearCache()
-                    _connectionState.value = ConnectionState.Connected
                     if (shouldUseFastReconnect(useEntitySubscription, discoveredWatchIds.isNotEmpty())) {
                         // Fast reconnect path: subscribe_entities initial 'a' snapshot delivers full states
                         // for all saved + camera + quickbars helper entities without >1MB get_states churn,
@@ -578,10 +589,12 @@ class HomeAssistantClient(
                         knownIds.addAll(discoveredWatchIds)
                         subscribeToRelevantEntities(webSocket)
                     } else {
-                        val getStatesMessage = JSONObject().apply { put("id", 1); put("type", "get_states") }
-                        webSocket.send(getStatesMessage.toString())
+                        sendNumberedCommand(webSocket) { id ->
+                            JSONObject().apply { put("id", id); put("type", "get_states") }
+                        }
                     }
                     subscribeToEvents(webSocket)
+                    _connectionState.value = ConnectionState.Connected
                 }
                 "auth_invalid" -> _connectionState.value = ConnectionState.Error(ConnectionState.Reason.AUTH_FAILED)
                 "pong" -> {
@@ -675,12 +688,13 @@ class HomeAssistantClient(
      */
     private fun subscribeToEvents(webSocket: WebSocket) {
         if (!useEntitySubscription) {
-            val eventSubscriptionMessage = JSONObject().apply {
-                put("id", nextCommandId.getAndIncrement())
-                put("type", "subscribe_events")
-                put("event_type", "state_changed")
+            sendNumberedCommand(webSocket) { id ->
+                JSONObject().apply {
+                    put("id", id)
+                    put("type", "subscribe_events")
+                    put("event_type", "state_changed")
+                }
             }
-            webSocket.send(eventSubscriptionMessage.toString())
         }
 
         val quickbarEvents = listOf(
@@ -695,12 +709,13 @@ class HomeAssistantClient(
             EVENT_REQ
         )
         for (evType in quickbarEvents) {
-            val msg = JSONObject().apply {
-                put("id", nextCommandId.getAndIncrement())
-                put("type", "subscribe_events")
-                put("event_type", evType)
+            sendNumberedCommand(webSocket) { id ->
+                JSONObject().apply {
+                    put("id", id)
+                    put("type", "subscribe_events")
+                    put("event_type", evType)
+                }
             }
-            webSocket.send(msg.toString())
         }
     }
 
@@ -722,23 +737,25 @@ class HomeAssistantClient(
         ids.addAll(discoveredWatchIds)
         if (ids.isEmpty()) {
             // Fallback to state_changed if user hasn't imported entities or cameras yet
-            val fallback = JSONObject().apply {
-                put("id", nextCommandId.getAndIncrement())
-                put("type", "subscribe_events")
-                put("event_type", "state_changed")
+            sendNumberedCommand(webSocket) { id ->
+                JSONObject().apply {
+                    put("id", id)
+                    put("type", "subscribe_events")
+                    put("event_type", "state_changed")
+                }
             }
-            webSocket.send(fallback.toString())
             return
         }
 
         val entityIdsJson = JSONArray()
         ids.forEach { entityIdsJson.put(it) }
-        val subMsg = JSONObject().apply {
-            put("id", nextCommandId.getAndIncrement())
-            put("type", "subscribe_entities")
-            put("entity_ids", entityIdsJson)
+        sendNumberedCommand(webSocket) { id ->
+            JSONObject().apply {
+                put("id", id)
+                put("type", "subscribe_entities")
+                put("entity_ids", entityIdsJson)
+            }
         }
-        webSocket.send(subMsg.toString())
         Log.i(TAG, "Subscribed via compact subscribe_entities to ${ids.size} relevant entities")
     }
 

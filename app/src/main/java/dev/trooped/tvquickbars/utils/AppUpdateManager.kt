@@ -58,7 +58,9 @@ object AppUpdateManager {
         45 to "1.9.0",
         46 to "1.9.1",
         47 to "1.9.2",
-        48 to "1.9.3"
+        48 to "1.9.3",
+        49 to "1.9.5",
+        50 to "1.9.6"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -156,6 +158,20 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            50 -> listOf(
+                ChangeItem(
+                    title = "Burst Eviction Crash Fix & WebSocket Serialization",
+                    description = "Guards ComposeViewLifecycleOwner and Choreographer resume callbacks against sub-16ms VSYNC FIFO eviction races, serializes BackgroundHaConnectionManager start/stop and HomeAssistantClient command IDs to prevent post-OTA duplicate sockets and id_reuse errors, and deduplicates quickbars.open context IDs."
+                )
+            )
+
+            49 -> listOf(
+                ChangeItem(
+                    title = "Live Active-Slot Telemetry & WebRTC Dispose Fix",
+                    description = "Publishes live active_slots and active codecs in telemetry heartbeats and pip_change events, and suppresses spurious ICE_CLOSED errors when closing or recycling a WebRTC PiP before its first frame renders."
+                )
+            )
+
             48 -> listOf(
                 ChangeItem(
                     title = "Reliable Nest WebRTC & RTSP PiP Pop-ups",

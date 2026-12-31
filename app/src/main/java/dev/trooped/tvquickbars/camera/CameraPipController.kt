@@ -84,6 +84,7 @@ class CameraPipController(
         val openedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
         var autoUnfocusRunnable: Runnable? = null,
         var fadeRunnable: Runnable? = null,
+        var resumeFrameCallback: Choreographer.FrameCallback? = null,
         var hasRevealedFirstFrame: Boolean = false,
         var baseWidthDp: Int = 280,
         var baseHeightDp: Int = 158
@@ -360,17 +361,18 @@ class CameraPipController(
             }
 
             // ── Screen Sleep Guard: never leak HW decoders on sleeping TVs ──────
+            val logLabel = req.customTitle ?: req.cameraEntity ?: req.cameraAlias ?: req.rtspUrl
             if (req.autoCloseOnSleep != false) {
                 val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 if (pm != null && !pm.isInteractive) {
-                    Log.i(TAG, "Display is off/asleep; skipping PiP open for ${req.cameraEntity ?: req.cameraAlias ?: req.rtspUrl}")
+                    Log.i(TAG, "Display is off/asleep; skipping PiP open for $logLabel")
                     return@runOnMain
                 }
             }
 
             // ── Popup Sleep / Off Guard (unless explicitly forced) ───────────────
             if (!req.force && AppPrefs.isPipSleepingOrPaused(context)) {
-                Log.i(TAG, "Camera PiP suppressed by Popup Sleep/Off state: ${req.cameraEntity ?: req.cameraAlias ?: req.rtspUrl}")
+                Log.i(TAG, "Camera PiP suppressed by Popup Sleep/Off state: $logLabel")
                 return@runOnMain
             }
 
@@ -379,11 +381,11 @@ class CameraPipController(
             val bypassAll = prio == "critical"
             val bypassQuietHours = bypassAll || prio == "high"
             if (!bypassAll && AppPrefs.isDndEnabled(context)) {
-                Log.i(TAG, "Camera PiP suppressed by Cinema DND: ${req.cameraEntity ?: req.cameraAlias}")
+                Log.i(TAG, "Camera PiP suppressed by Cinema DND: $logLabel")
                 return@runOnMain
             }
             if (!bypassQuietHours && AppPrefs.isCurrentlyInQuietHours(context)) {
-                Log.i(TAG, "Camera PiP suppressed by Quiet Hours: ${req.cameraEntity ?: req.cameraAlias}")
+                Log.i(TAG, "Camera PiP suppressed by Quiet Hours: $logLabel")
                 return@runOnMain
             }
 
@@ -694,6 +696,11 @@ class CameraPipController(
         val hideRunnable = Runnable { hide(slotKey) }
         val countdownResetMs = mutableStateOf(System.currentTimeMillis())
         val specState = mutableStateOf(spec)
+        val resumeFrameCallback = Choreographer.FrameCallback {
+            if (activeOverlays[slotKey]?.lifecycleOwner === lifecycleOwner) {
+                lifecycleOwner.resume()
+            }
+        }
 
         val themed = ContextThemeWrapper(context, R.style.Theme_HAQuickBars)
         val view = ComposeView(themed).apply {
@@ -772,7 +779,7 @@ class CameraPipController(
                             }
                         }
                     }
-                    Choreographer.getInstance().postFrameCallback { lifecycleOwner.resume() }
+                    Choreographer.getInstance().postFrameCallback(resumeFrameCallback)
                     v.removeOnAttachStateChangeListener(this)
                 }
                 override fun onViewDetachedFromWindow(v: View) {}
@@ -840,6 +847,7 @@ class CameraPipController(
                 hideRunnable = hideRunnable,
                 countdownResetMs = countdownResetMs,
                 openedAtElapsedMs = openedAtElapsedMs,
+                resumeFrameCallback = resumeFrameCallback,
                 baseWidthDp = initBaseW,
                 baseHeightDp = initBaseH
             )
@@ -847,6 +855,7 @@ class CameraPipController(
             syncActiveTelemetry()
         } catch (e: Exception) {
             Log.e(TAG, "Error adding camera overlay to WindowManager for slot $slotKey", e)
+            Choreographer.getInstance().removeFrameCallback(resumeFrameCallback)
             try { view.disposeComposition() } catch (_: Throwable) {}
             try { lifecycleOwner.destroy() } catch (_: Throwable) {}
             return@runOnMain
@@ -1022,6 +1031,8 @@ class CameraPipController(
         cancelFade(instance)
         mainHandler.removeCallbacks(instance.hideRunnable)
         instance.autoUnfocusRunnable?.let { mainHandler.removeCallbacks(it) }
+        instance.resumeFrameCallback?.let { Choreographer.getInstance().removeFrameCallback(it) }
+        instance.resumeFrameCallback = null
 
         val view = instance.view
         val owner = instance.lifecycleOwner

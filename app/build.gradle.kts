@@ -12,8 +12,8 @@ android {
         applicationId = "dev.trooped.tvquickbars"
         minSdk = 28
         targetSdk = 35
-        versionCode = 49
-        versionName = "1.9.5"
+        versionCode = 50
+        versionName = "1.9.6"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }

@@ -158,6 +158,7 @@ class QuickBarsHandlersTest {
         assertTrue(AppUpdateManager.compareSemVer("v1.9.1", "1.9.0") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.2", "1.9.1") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.3", "1.9.2") > 0)
+        assertTrue(AppUpdateManager.compareSemVer("v1.9.6", "1.9.5") > 0)
         assertEquals(0, AppUpdateManager.compareSemVer("v1.8.0", "1.8.0"))
         assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
         assertEquals("1.8.7", AppUpdateManager.getVersionName(43))
@@ -166,6 +167,20 @@ class QuickBarsHandlersTest {
         assertEquals("1.9.1", AppUpdateManager.getVersionName(46))
         assertEquals("1.9.2", AppUpdateManager.getVersionName(47))
         assertEquals("1.9.3", AppUpdateManager.getVersionName(48))
+        assertEquals("1.9.5", AppUpdateManager.getVersionName(49))
+        assertEquals("1.9.6", AppUpdateManager.getVersionName(50))
+    }
+
+    @Test
+    fun open_handler_deduplicates_identical_event_context_ids() {
+        assertFalse(QuickBarsOpenHandler.isDuplicateEventContextId(null))
+        assertFalse(QuickBarsOpenHandler.isDuplicateEventContextId(""))
+        assertFalse(QuickBarsOpenHandler.isDuplicateEventContextId("null"))
+        val ctx1 = "01MB6F_UNIT_TEST_CTX_1"
+        val ctx2 = "01MB6F_UNIT_TEST_CTX_2"
+        assertFalse(QuickBarsOpenHandler.isDuplicateEventContextId(ctx1))
+        assertTrue(QuickBarsOpenHandler.isDuplicateEventContextId(ctx1))
+        assertFalse(QuickBarsOpenHandler.isDuplicateEventContextId(ctx2))
     }
 
     @Test

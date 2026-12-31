@@ -69,7 +69,8 @@ class AdbProvisionReceiver : BroadcastReceiver() {
                 AppPrefs.setLastSeenVersion(appCtx, AppPrefs.getCurrentAppVersion(appCtx))
                 AppPrefs.setPersistentConnectionEnabled(appCtx, persistent)
 
-                if (BackgroundHaConnectionManager.isRunning()) {
+                val credsOrIdChanged = !appId.isNullOrBlank() || !haUrl.isNullOrBlank() || !haToken.isNullOrBlank()
+                if (BackgroundHaConnectionManager.isRunning() && (credsOrIdChanged || !persistent)) {
                     BackgroundHaConnectionManager.stop()
                 }
                 if (persistent) {

@@ -43,20 +43,29 @@ class ComposeViewLifecycleOwner : LifecycleOwner, ViewModelStoreOwner, SavedStat
     // --- Lifecycle Management Methods ---
 
     fun create() {
-        savedStateRegistryController.performRestore(null)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        if (lifecycleRegistry.currentState == Lifecycle.State.INITIALIZED) {
+            savedStateRegistryController.performRestore(null)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        }
     }
 
     fun resume() {
+        if (lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) return
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
     }
 
     fun pause() {
+        val st = lifecycleRegistry.currentState
+        if (st == Lifecycle.State.DESTROYED || st == Lifecycle.State.INITIALIZED) return
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
     }
 
     fun destroy() {
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        val st = lifecycleRegistry.currentState
+        if (st == Lifecycle.State.DESTROYED) return
+        if (st != Lifecycle.State.INITIALIZED) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        }
         viewModelStoreStore.clear()
     }
 

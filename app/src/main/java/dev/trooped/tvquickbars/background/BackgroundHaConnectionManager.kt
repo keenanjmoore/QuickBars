@@ -71,9 +71,11 @@ import kotlin.random.Random
 object BackgroundHaConnectionManager : HomeAssistantListener {
     private const val TAG = "BgHaConn"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycleLock = Any()
 
     @Volatile private var client: HomeAssistantClient? = null
     @Volatile private var running = false
+    private var connectJob: Job? = null
 
     // Backoff (seconds): 1,2,4,8,16 (cap 30s) + jitter
     private var backoffSec = 1
@@ -163,44 +165,61 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
     fun getClient(): HomeAssistantClient? = client
 
     fun start(context: Context) {
-        appCtxRef = context.applicationContext
-        Log.d(TAG, "Starting background connection manager. Already running: $running")
-        if (running) return
-        running = true
-        registerNetworkCallback(context)
-        dev.trooped.tvquickbars.camera.WebRtcEngine.prewarmAsync(context.applicationContext)
+        val appCtx = context.applicationContext
+        val oldClient: HomeAssistantClient?
+        synchronized(lifecycleLock) {
+            appCtxRef = appCtx
+            Log.d(TAG, "Starting background connection manager. Already running: $running")
+            if (running && connectJob?.isActive == true) return
+            running = true
+            cleanupJob?.cancel()
+            cleanupJob = null
+            connectJob?.cancel()
+            connectJob = null
+            oldClient = client
+            client = null
+            registerNetworkCallback(appCtx)
+
+            // Start the cleanup job when the manager starts
+            cleanupJob = scope.launch {
+                while (isActive) {
+                    delay(30 * 60 * 1000) // Every 30 minutes
+                    performMemoryCleanup()
+                }
+            }
+
+            connectJob = scope.launch {
+                connectLoop(appCtx)
+            }
+        }
+        oldClient?.disconnect()
+        dev.trooped.tvquickbars.camera.WebRtcEngine.prewarmAsync(appCtx)
 
         // Force reload QuickBars in the service
         val reloadIntent = Intent("ACTION_RELOAD_TRIGGER_KEYS")
         reloadIntent.putExtra("FORCE_FULL_RELOAD", true)
-        reloadIntent.setPackage(context.packageName)
-        context.sendBroadcast(reloadIntent)
-
-        // Start the cleanup job when the manager starts
-        cleanupJob = scope.launch {
-            while (isActive) {
-                delay(30 * 60 * 1000) // Every 30 minutes
-                performMemoryCleanup()
-            }
-        }
-
-        scope.launch {
-            connectLoop(context.applicationContext)
-        }
+        reloadIntent.setPackage(appCtx.packageName)
+        appCtx.sendBroadcast(reloadIntent)
     }
 
     fun stop() {
         Log.d(TAG, "Stopping background connection manager")
-        running = false
-        try { unregisterNetworkCallback() } catch (_: Throwable) {}
+        val oldClient: HomeAssistantClient?
+        synchronized(lifecycleLock) {
+            running = false
+            try { unregisterNetworkCallback() } catch (_: Throwable) {}
 
-        // Cancel the cleanup job explicitly
-        cleanupJob?.cancel()
-        cleanupJob = null
+            // Cancel jobs explicitly
+            cleanupJob?.cancel()
+            cleanupJob = null
+            connectJob?.cancel()
+            connectJob = null
 
+            oldClient = client
+            client = null
+        }
         scope.coroutineContext.cancelChildren()
-        client?.disconnect()
-        client = null
+        oldClient?.disconnect()
         mainHandler.post {
             try { fallbackCamera?.destroy() } catch (_: Throwable) {}
             fallbackCamera = null
@@ -214,7 +233,7 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
 
     private suspend fun connectLoop(appCtx: Context) {
         var reconnectCount = 0
-        while (running) {
+        while (running && currentCoroutineContext().isActive) {
             reconnectCount++
             reconnectSignal.tryReceive()
             Log.d(TAG, "Connection attempt #$reconnectCount")
@@ -235,9 +254,22 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
                 continue
             }
 
+            val c = HomeAssistantClient(url, token, this, appCtx, useEntitySubscription = true)
             try {
-                val c = HomeAssistantClient(url, token, this, appCtx, useEntitySubscription = true)
-                client = c
+                val shouldConnect: Boolean
+                val prevClient: HomeAssistantClient?
+                synchronized(lifecycleLock) {
+                    if (!running || !currentCoroutineContext().isActive) {
+                        shouldConnect = false
+                        prevClient = null
+                    } else {
+                        prevClient = client
+                        client = c
+                        shouldConnect = true
+                    }
+                }
+                prevClient?.disconnect()
+                if (!shouldConnect) break
                 c.connect()
 
                 // Wait until connected or failed/time out
@@ -287,8 +319,10 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
                 HAStateStore.setConnection(ConnectionState.Error(ConnectionState.Reason.UNKNOWN))
                 delayWithBackoff()
             } finally {
-                client?.disconnect()
-                client = null
+                c.disconnect()
+                synchronized(lifecycleLock) {
+                    if (client === c) client = null
+                }
             }
         }
     }
