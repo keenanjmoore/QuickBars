@@ -1031,11 +1031,11 @@ class CameraPipController(
         }
 
         if (instance == null) {
-            Log.d(TAG, "EXTEND_ONLY_SKIP slot=$normSlot entity=$camEnt rtsp=$safeRtsp")
+            Log.i(TAG, "EXTEND_ONLY_SKIP slot=$normSlot entity=$camEnt rtsp=$safeRtsp")
             return
         }
         if (instance.spec.isPinned) {
-            Log.d(TAG, "EXTEND_ONLY_SKIP_PINNED slot=${instance.slotKey} entity=${instance.spec.entityId}")
+            Log.i(TAG, "EXTEND_ONLY_SKIP_PINNED slot=${instance.slotKey} entity=${instance.spec.entityId}")
             return
         }
 
