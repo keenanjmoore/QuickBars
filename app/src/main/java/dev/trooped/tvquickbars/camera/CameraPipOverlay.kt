@@ -182,31 +182,33 @@ fun CameraPipOverlay(
                     .fillMaxWidth()
                     .height(spec.heightDp.dp)
             ) {
-                if (spec.isGroup && spec.groupSpecs.isNotEmpty()) {
-                    MultiCameraPipOverlay(
-                        spec = spec,
-                        openedAtElapsedMs = openedAtElapsedMs,
-                        onClose = onClose,
-                        onCodecActive = onCodecActive,
-                        onSnapshotReady = onSnapshotReady,
-                        onFirstFrameMs = onFirstFrameMs,
-                        onPlaybackError = onPlaybackError
-                    )
-                } else {
-                    SingleCameraFeedView(
-                        spec = spec,
-                        openedAtElapsedMs = openedAtElapsedMs,
-                        onCodecActive = onCodecActive,
-                        onSnapshotReady = onSnapshotReady,
-                        onFirstFrameMs = onFirstFrameMs,
-                        onPlaybackError = onPlaybackError
-                    )
-                    if (spec.showTimestamp) {
-                        PipTimestampBadge(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(6.dp)
+                key(spec.entityId, spec.url, spec.isGroup) {
+                    if (spec.isGroup && spec.groupSpecs.isNotEmpty()) {
+                        MultiCameraPipOverlay(
+                            spec = spec,
+                            openedAtElapsedMs = openedAtElapsedMs,
+                            onClose = onClose,
+                            onCodecActive = onCodecActive,
+                            onSnapshotReady = onSnapshotReady,
+                            onFirstFrameMs = onFirstFrameMs,
+                            onPlaybackError = onPlaybackError
                         )
+                    } else {
+                        SingleCameraFeedView(
+                            spec = spec,
+                            openedAtElapsedMs = openedAtElapsedMs,
+                            onCodecActive = onCodecActive,
+                            onSnapshotReady = onSnapshotReady,
+                            onFirstFrameMs = onFirstFrameMs,
+                            onPlaybackError = onPlaybackError
+                        )
+                        if (spec.showTimestamp) {
+                            PipTimestampBadge(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                            )
+                        }
                     }
                 }
                 if (spec.isPinned) {

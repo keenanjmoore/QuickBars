@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.graphics.PixelFormat
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -81,7 +82,10 @@ class CameraPipController(
         val lifecycleOwner: ComposeViewLifecycleOwner,
         var hideRunnable: Runnable,
         val countdownResetMs: MutableState<Long> = mutableStateOf(System.currentTimeMillis()),
-        val openedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
+        val openedAtElapsedMsState: MutableState<Long> = mutableStateOf(SystemClock.elapsedRealtime()),
+        var lastSwapElapsedMs: Long = SystemClock.elapsedRealtime(),
+        var pendingSpec: CameraPipSpec? = null,
+        var pendingSwapRunnable: Runnable? = null,
         var autoUnfocusRunnable: Runnable? = null,
         var fadeRunnable: Runnable? = null,
         var resumeFrameCallback: Choreographer.FrameCallback? = null,
@@ -90,6 +94,7 @@ class CameraPipController(
         var baseHeightDp: Int = 158
     ) {
         val spec: CameraPipSpec get() = specState.value
+        val effectiveSpec: CameraPipSpec get() = pendingSpec ?: specState.value
     }
 
     private val activeOverlays = LinkedHashMap<String, ActivePipInstance>()
@@ -108,11 +113,34 @@ class CameraPipController(
 
     fun mostRecentHasActions(): Boolean = activeOverlays.values.lastOrNull()?.spec?.actions?.isNotEmpty() == true
 
-    fun getDiagnosticsSnapshot(): PipDiagnosticsSnapshot = PipDiagnosticsSnapshot(
-        activeSlots = activeOverlays.map { (slot, inst) -> "$slot:${inst.spec.entityId}" },
-        codecs = HashMap(activeCodecsBySlot),
-        recentErrors = synchronized(recentErrors) { recentErrors.toList() }
-    )
+    private fun cancelPendingSwap(instance: ActivePipInstance) {
+        instance.pendingSwapRunnable?.let { mainHandler.removeCallbacks(it) }
+        instance.pendingSwapRunnable = null
+        instance.pendingSpec = null
+    }
+
+    @MainThread
+    private fun flushPendingSlotSwaps() {
+        val entries = activeOverlays.values.toList()
+        for (inst in entries) {
+            val next = inst.pendingSpec ?: continue
+            inst.pendingSwapRunnable?.let { mainHandler.removeCallbacks(it) }
+            inst.pendingSwapRunnable = null
+            inst.pendingSpec = null
+            replaceOverlayInPlace(inst, next)
+        }
+    }
+
+    fun getDiagnosticsSnapshot(): PipDiagnosticsSnapshot {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            flushPendingSlotSwaps()
+        }
+        return PipDiagnosticsSnapshot(
+            activeSlots = activeOverlays.map { (slot, inst) -> "$slot:${inst.spec.entityId}" },
+            codecs = HashMap(activeCodecsBySlot),
+            recentErrors = synchronized(recentErrors) { recentErrors.toList() }
+        )
+    }
 
     private fun recordError(slotKey: String, msg: String) {
         synchronized(recentErrors) {
@@ -191,6 +219,7 @@ class CameraPipController(
     /** Moves the most recently opened PiP window to the next unoccupied corner, or swaps corners cleanly when full. */
     @MainThread
     fun cycleActivePipCorner(): Unit = runOnMain {
+        flushPendingSlotSwaps()
         val lastEntry = activeOverlays.entries.lastOrNull() ?: return@runOnMain
         val oldKey = lastEntry.key
         val instance = lastEntry.value
@@ -601,7 +630,7 @@ class CameraPipController(
 
     private fun showSingleSpec(baseSpec: CameraPipSpec, req: CameraRequest) {
         val existingSlot = activeOverlays.entries.firstOrNull {
-            it.value.spec.entityId == baseSpec.entityId
+            it.value.effectiveSpec.entityId == baseSpec.entityId
         }?.key
         val subtitleSafe = req.subtitleSafe ?: (AppPrefs.isAutoDockEnabled(context) && HAStateStore.isFullscreenMediaApp())
         val rawPreferredCorner = mapCornerOverride(req.position) ?: baseSpec.cornerPosition
@@ -668,14 +697,97 @@ class CameraPipController(
 
     private fun computeEffectiveMaxSlots(): Int {
         val configured = AppPrefs.getPipMaxSlots(context).coerceIn(1, 4)
-        val totalRamMb = runCatching {
+        var totalRamMb = 4096L
+        var availRamMb = 1024L
+        runCatching {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val mi = ActivityManager.MemoryInfo()
-            am?.getMemoryInfo(mi)
-            mi.totalMem / (1024L * 1024L)
-        }.getOrDefault(4096L)
-        // Shield Tube / low-RAM 2GB TV boxes safely sustain max 2 concurrent hardware RTSP decoders
-        return if (totalRamMb in 1..2500) minOf(configured, 2) else configured
+            if (am != null) {
+                am.getMemoryInfo(mi)
+                totalRamMb = mi.totalMem / (1024L * 1024L)
+                availRamMb = mi.availMem / (1024L * 1024L)
+            }
+        }
+        val isTegraShield = isTegraOrShieldHardware(
+            manufacturer = Build.MANUFACTURER,
+            model = Build.MODEL,
+            hardware = Build.HARDWARE,
+            board = Build.BOARD
+        )
+        return resolveEffectiveMaxSlots(configured, totalRamMb, availRamMb, isTegraShield)
+    }
+
+    private fun prefetchSnapshotsForSpec(spec: CameraPipSpec) {
+        if (spec.isGroup && spec.groupSpecs.isNotEmpty()) {
+            spec.groupSpecs.forEach { child ->
+                prefetchSnapshotWithFallbackAsync(child.fastSnapshotUrl, child.snapshotUrl, child.authToken)
+            }
+        } else {
+            prefetchSnapshotWithFallbackAsync(spec.fastSnapshotUrl, spec.snapshotUrl, spec.authToken)
+        }
+    }
+
+    private fun armHideAndFade(instance: ActivePipInstance, spec: CameraPipSpec) {
+        val timeout = spec.autoHideTimeout
+        if (shouldDeferRevealFade(spec)) {
+            if (timeout > 0) {
+                mainHandler.postDelayed(instance.hideRunnable, (timeout + 15L) * 1000L)
+            }
+        } else {
+            if (timeout > 0) {
+                mainHandler.postDelayed(instance.hideRunnable, timeout * 1000L)
+            }
+            startFadeAnimatorIfNeeded(instance)
+        }
+    }
+
+    /**
+     * Replaces an already-mounted corner slot overlay in place (via Compose `key(...)`) without
+     * destroying or recreating the underlying `WindowManager` view root, avoiding rapid-storm
+     * placeholder flickering and surface churn.
+     */
+    @MainThread
+    private fun replaceOverlayInPlace(existing: ActivePipInstance, spec: CameraPipSpec) {
+        cancelPendingSwap(existing)
+        cancelFade(existing)
+        mainHandler.removeCallbacks(existing.hideRunnable)
+        activeCodecsBySlot.remove(existing.slotKey)
+        existing.hasRevealedFirstFrame = false
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        existing.openedAtElapsedMsState.value = nowElapsed
+        existing.lastSwapElapsedMs = nowElapsed
+        existing.countdownResetMs.value = System.currentTimeMillis()
+        prefetchSnapshotsForSpec(spec)
+
+        if (!spec.isFullscreen) {
+            existing.baseWidthDp = spec.widthDp
+            existing.baseHeightDp = spec.heightDp
+        }
+
+        val density = context.resources.displayMetrics.density
+        val padPx = (12f * 2f * density).roundToInt()
+        val extraActionsPx = if (spec.actions.isNotEmpty()) (40f * density).roundToInt() else 0
+        val screenW = context.resources.displayMetrics.widthPixels
+        val screenH = context.resources.displayMetrics.heightPixels
+        val finalW = ((spec.widthDp * density).roundToInt() + padPx).coerceAtMost((screenW * 0.95f).toInt())
+        val finalH = ((spec.heightDp * density).roundToInt() + padPx + extraActionsPx).coerceAtMost((screenH * 0.95f).toInt())
+        val marginPx = if (spec.isFullscreen) 0 else (spec.marginDp.coerceIn(0, 64) * density).roundToInt()
+
+        existing.layoutParams.width = finalW
+        existing.layoutParams.height = finalH
+        existing.layoutParams.gravity = if (spec.isFullscreen) Gravity.CENTER else gravityForCorner(spec.cornerPosition)
+        existing.layoutParams.x = marginPx
+        existing.layoutParams.y = marginPx
+        existing.layoutParams.alpha = computeInitialAlpha(spec.opacity, spec.fadeEndOpacity, spec.isPinned, spec.autoHideTimeout)
+
+        existing.view.tag = spec
+        existing.specState.value = spec
+        if (existing.view.isAttachedToWindow) {
+            runCatching { windowManager.updateViewLayout(existing.view, existing.layoutParams) }
+        }
+        armHideAndFade(existing, spec)
+        syncActiveTelemetry()
     }
 
     @MainThread
@@ -697,7 +809,8 @@ class CameraPipController(
 
         val existing = activeOverlays[slotKey]
         if (existing != null) {
-            if (existing.spec.entityId == spec.entityId) {
+            if (existing.effectiveSpec.entityId == spec.entityId) {
+                existing.pendingSpec?.let { pending -> replaceOverlayInPlace(existing, pending) }
                 when (onRetrigger.lowercase()) {
                     "ignore" -> {
                         if (closedOtherSlots) syncActiveTelemetry()
@@ -741,6 +854,27 @@ class CameraPipController(
                         return@runOnMain
                     }
                 }
+            } else if (existing.spec.actions.isEmpty() == spec.actions.isEmpty() && existing.view.isAttachedToWindow) {
+                val elapsed = SystemClock.elapsedRealtime() - existing.lastSwapElapsedMs
+                if (elapsed < 90L) {
+                    existing.pendingSpec = spec
+                    existing.pendingSwapRunnable?.let { mainHandler.removeCallbacks(it) }
+                    val r = Runnable {
+                        if (activeOverlays[existing.slotKey] === existing) {
+                            val next = existing.pendingSpec
+                            if (next != null) {
+                                replaceOverlayInPlace(existing, next)
+                            }
+                        }
+                    }
+                    existing.pendingSwapRunnable = r
+                    mainHandler.postDelayed(r, 65L)
+                    if (closedOtherSlots) syncActiveTelemetry()
+                    return@runOnMain
+                } else {
+                    replaceOverlayInPlace(existing, spec)
+                    return@runOnMain
+                }
             } else {
                 teardownOverlay(slotKey, publishTelemetry = false)
             }
@@ -757,14 +891,8 @@ class CameraPipController(
         val lifecycleOwner = ComposeViewLifecycleOwner()
         lifecycleOwner.create()
 
-        val openedAtElapsedMs = SystemClock.elapsedRealtime()
-        if (spec.isGroup && spec.groupSpecs.isNotEmpty()) {
-            spec.groupSpecs.forEach { child ->
-                prefetchSnapshotWithFallbackAsync(child.fastSnapshotUrl, child.snapshotUrl, child.authToken)
-            }
-        } else {
-            prefetchSnapshotWithFallbackAsync(spec.fastSnapshotUrl, spec.snapshotUrl, spec.authToken)
-        }
+        val openedAtElapsedMsState = mutableStateOf(SystemClock.elapsedRealtime())
+        prefetchSnapshotsForSpec(spec)
 
         val hideRunnable = Runnable { currentSlotForOwner(lifecycleOwner)?.let { hide(it) } }
         val countdownResetMs = mutableStateOf(System.currentTimeMillis())
@@ -811,7 +939,7 @@ class CameraPipController(
                                     CameraPipOverlay(
                                         spec = curSpec,
                                         countdownResetKey = countdownResetMs.value,
-                                        openedAtElapsedMs = openedAtElapsedMs,
+                                        openedAtElapsedMs = openedAtElapsedMsState.value,
                                         onClose = { currentSlotForOwner(lifecycleOwner)?.let { hide(it) } },
                                         onActionClick = { act ->
                                             val snapCam = curSpec.snapshotUrl
@@ -924,7 +1052,8 @@ class CameraPipController(
                 lifecycleOwner = lifecycleOwner,
                 hideRunnable = hideRunnable,
                 countdownResetMs = countdownResetMs,
-                openedAtElapsedMs = openedAtElapsedMs,
+                openedAtElapsedMsState = openedAtElapsedMsState,
+                lastSwapElapsedMs = openedAtElapsedMsState.value,
                 resumeFrameCallback = resumeFrameCallback,
                 baseWidthDp = initBaseW,
                 baseHeightDp = initBaseH
@@ -939,17 +1068,7 @@ class CameraPipController(
             return@runOnMain
         }
 
-        val timeout = spec.autoHideTimeout
-        if (shouldDeferRevealFade(spec)) {
-            if (timeout > 0) {
-                mainHandler.postDelayed(hideRunnable, (timeout + 15L) * 1000L)
-            }
-        } else {
-            if (timeout > 0) {
-                mainHandler.postDelayed(hideRunnable, timeout * 1000L)
-            }
-            startFadeAnimatorIfNeeded(instance)
-        }
+        armHideAndFade(instance, spec)
     }
 
     @MainThread
@@ -997,6 +1116,7 @@ class CameraPipController(
      */
     @MainThread
     private fun extendExistingOverlayOnly(req: CameraRequest) {
+        flushPendingSlotSwaps()
         val safeRtsp = asValidRtspOrNull(req.rtspUrl)
         val camEnt = req.cameraEntity?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
         val alias = req.cameraAlias?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
@@ -1055,6 +1175,7 @@ class CameraPipController(
 
     @MainThread
     fun updateActiveOpacity(opacity: Float): Unit = runOnMain {
+        flushPendingSlotSwaps()
         val normalized = if (opacity > 1.0f) opacity / 100.0f else opacity
         val clamped = normalized.coerceIn(0.15f, 1.0f)
         for ((slotKey, instance) in activeOverlays) {
@@ -1073,6 +1194,7 @@ class CameraPipController(
 
     @MainThread
     fun updateActiveSize(sizeRaw: String): Unit = runOnMain {
+        flushPendingSlotSwaps()
         val norm = AppPrefs.normalizePipSize(sizeRaw) ?: return@runOnMain
         val isFs = norm == "fullscreen"
         for ((slotKey, instance) in activeOverlays) {
@@ -1176,6 +1298,7 @@ class CameraPipController(
 
     private fun teardownOverlay(slotKey: String, publishTelemetry: Boolean = true) {
         val instance = activeOverlays.remove(slotKey) ?: return
+        cancelPendingSwap(instance)
         activeCodecsBySlot.remove(slotKey)
         cancelFade(instance)
         mainHandler.removeCallbacks(instance.hideRunnable)
@@ -1453,6 +1576,34 @@ class CameraPipController(
         private val snapshotCache = ConcurrentHashMap<String, Pair<Long, ByteArray>>()
         private val validStreamNameRegex = Regex("^[A-Za-z0-9_]+$")
         private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        internal fun isTegraOrShieldHardware(
+            manufacturer: String?,
+            model: String?,
+            hardware: String?,
+            board: String?
+        ): Boolean {
+            val combined = listOfNotNull(manufacturer, model, hardware, board).joinToString(" ").lowercase()
+            return combined.contains("nvidia") ||
+                combined.contains("shield") ||
+                combined.contains("tegra") ||
+                combined.contains("mdarcy") ||
+                combined.contains("darcy") ||
+                combined.contains("sif")
+        }
+
+        internal fun resolveEffectiveMaxSlots(
+            configured: Int,
+            totalRamMb: Long,
+            availRamMb: Long,
+            isTegraShield: Boolean
+        ): Int {
+            val cfg = configured.coerceIn(1, 4)
+            if (isTegraShield) {
+                return if (availRamMb in 1..160) minOf(cfg, 2) else cfg
+            }
+            return if (totalRamMb in 1..2500) minOf(cfg, 2) else cfg
+        }
 
         internal fun hasFreshPrefetchedSnapshot(url: String?, maxAgeMs: Long = 2_000L): Boolean {
             if (url.isNullOrBlank()) return false

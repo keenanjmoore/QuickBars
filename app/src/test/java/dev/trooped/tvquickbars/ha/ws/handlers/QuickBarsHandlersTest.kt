@@ -161,6 +161,7 @@ class QuickBarsHandlersTest {
         assertTrue(AppUpdateManager.compareSemVer("v1.9.6", "1.9.5") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.7", "1.9.6") > 0)
         assertTrue(AppUpdateManager.compareSemVer("v1.9.8", "1.9.7") > 0)
+        assertTrue(AppUpdateManager.compareSemVer("v1.9.9", "1.9.8") > 0)
         assertEquals(0, AppUpdateManager.compareSemVer("v1.8.0", "1.8.0"))
         assertEquals("1.8.6", AppUpdateManager.getVersionName(42))
         assertEquals("1.8.7", AppUpdateManager.getVersionName(43))
@@ -173,6 +174,55 @@ class QuickBarsHandlersTest {
         assertEquals("1.9.6", AppUpdateManager.getVersionName(50))
         assertEquals("1.9.7", AppUpdateManager.getVersionName(51))
         assertEquals("1.9.8", AppUpdateManager.getVersionName(52))
+        assertEquals("1.9.9", AppUpdateManager.getVersionName(53))
+    }
+
+    @Test
+    fun max_slots_unlocks_four_corners_on_tegra_shield_tube_and_caps_non_tegra_2gb() {
+        assertTrue(
+            CameraPipController.isTegraOrShieldHardware(
+                manufacturer = "NVIDIA",
+                model = "SHIELD Android TV",
+                hardware = "sif",
+                board = "tegra"
+            )
+        )
+        assertEquals(
+            4,
+            CameraPipController.resolveEffectiveMaxSlots(
+                configured = 4,
+                totalRamMb = 1941L,
+                availRamMb = 590L,
+                isTegraShield = true
+            )
+        )
+        assertEquals(
+            2,
+            CameraPipController.resolveEffectiveMaxSlots(
+                configured = 4,
+                totalRamMb = 1941L,
+                availRamMb = 120L,
+                isTegraShield = true
+            )
+        )
+
+        assertFalse(
+            CameraPipController.isTegraOrShieldHardware(
+                manufacturer = "Google",
+                model = "Chromecast",
+                hardware = "amlogic",
+                board = "sabrina"
+            )
+        )
+        assertEquals(
+            2,
+            CameraPipController.resolveEffectiveMaxSlots(
+                configured = 4,
+                totalRamMb = 1936L,
+                availRamMb = 950L,
+                isTegraShield = false
+            )
+        )
     }
 
     @Test

@@ -1,7 +1,7 @@
 blueprint:
-  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.9.8)"
+  name: "kjm Quickbars Smart TV Camera & Alert Suite (v1.9.9)"
   description: >
-    All-in-one kjm Quickbars v1.9.8 Smart TV automation blueprint unifying motion & doorbell camera WebRTC/RTSP/HA-proxy
+    All-in-one kjm Quickbars v1.9.9 Smart TV automation blueprint unifying motion & doorbell camera WebRTC/RTSP/HA-proxy
     PiP pop-ups, Hold-Until-Clear post-stop countdown extension, Person-only vs Person-or-Motion trigger mode,
     snapshot-first frame preloading, non-overlapping corner collision resolution, 2-Cam Split Dock
     & Auto Quad View, awake-only targeting (with Sabrina Google TV fleet support), detection-class accent borders,
@@ -1231,8 +1231,8 @@ actions:
                     value_template: "{{ use_auto_quad }}"
                 sequence:
                   - variables:
-                      quad_grid_targets: "{{ target_app_ids | reject('in', ['SABRTV01', '3NNZ59AM']) | list }}"
-                      quad_mosaic_targets: "{{ target_app_ids | select('in', ['SABRTV01', '3NNZ59AM']) | list }}"
+                      quad_grid_targets: "{{ target_app_ids | reject('in', ['SABRTV01']) | list }}"
+                      quad_mosaic_targets: "{{ target_app_ids | select('in', ['SABRTV01']) | list }}"
                       quad_grid_cams:
                         - rtsp_url: "rtsp://{{ go2rtc_host }}/front_door"
                           snapshot_entity: "camera.front_door_bell_fluent"

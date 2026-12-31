@@ -62,7 +62,8 @@ object AppUpdateManager {
         49 to "1.9.5",
         50 to "1.9.6",
         51 to "1.9.7",
-        52 to "1.9.8"
+        52 to "1.9.8",
+        53 to "1.9.9"
     )
 
     fun getVersionName(versionCode: Int): String {
@@ -160,6 +161,13 @@ object AppUpdateManager {
     // Returns changes for a specific version
     fun getChangesForVersion(versionCode: Int): List<ChangeItem> {
         return when (versionCode) {
+            53 -> listOf(
+                ChangeItem(
+                    title = "4-Corner Shield Tube Support & Coalesced Slot Swaps",
+                    description = "Unlocks up to 4 concurrent hardware H.264/WebRTC corner streams on NVIDIA Shield devices while retaining 2-slot safety under severe memory pressure, coalesces rapid <90ms slot replacements in place without recreating overlays or flashing intermediate thumbnails, and enables native 2x2 Quad Grid across all Shield models."
+                )
+            )
+
             52 -> listOf(
                 ChangeItem(
                     title = "Immediate PiP Overlay Visibility & Hold-Until-Clear",
