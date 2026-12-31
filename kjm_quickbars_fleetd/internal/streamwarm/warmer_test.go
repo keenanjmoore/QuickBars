@@ -62,6 +62,18 @@ func TestValidationAndMappingHelpers(t *testing.T) {
 	if got := NestStreamForStateChange("binary_sensor.driveway_motion_zha_motion_7", "on", "off"); got != "" {
 		t.Fatalf("expected ZHA PIR driveway sensor not to map to Nest, got %q", got)
 	}
+	if got := NestStreamForStateChange("switch.quickbars_nest_backyard_person_fallback", "on", "off"); got != "nest_backyard_raw" {
+		t.Fatalf("unexpected switch fallback mapping: %q", got)
+	}
+	if got := NestStreamForStateChange("switch.quickbars_nest_backyard_person_fallback", "off", "on"); got != "" {
+		t.Fatalf("expected switch off transition to ignore, got %q", got)
+	}
+	if got := NestStreamForStateChange("binary_sensor.quickbars_nest_front_door_chime_fallback", "on", "off"); got != "nest_front_door_raw" {
+		t.Fatalf("unexpected front door chime fallback mapping: %q", got)
+	}
+	if got := NestStreamForStateChange("switch.backyard_light", "on", "off"); got != "" {
+		t.Fatalf("expected unrelated switch not to map to Nest, got %q", got)
+	}
 }
 
 func TestRTSPWarmerHandshakeAndFrameAndWebRTCProxy(t *testing.T) {

@@ -189,14 +189,26 @@ var nestPrewarmEntities = map[string]string{
 	"event.garage_motion":                       "nest_garage_raw",
 	"event.garage_chime":                        "nest_garage_raw",
 	"binary_sensor.garage_person_occupancy":     "nest_garage_raw",
-	"event.backyard_motion":                     "nest_backyard_raw",
-	"binary_sensor.backyard_person_occupancy":   "nest_backyard_raw",
-	"event.driveway_motion":                     "nest_driveway_raw",
-	"binary_sensor.driveway_person_occupancy":   "nest_driveway_raw",
-	"event.kitchen_motion":                      "nest_kitchen_raw",
-	"binary_sensor.kitchen_person_occupancy":    "nest_kitchen_raw",
-	"event.baby_room_camera_motion":             "nest_baby_room_raw",
-	"binary_sensor.baby_room_person_occupancy":  "nest_baby_room_raw",
+	"event.backyard_motion":                                  "nest_backyard_raw",
+	"binary_sensor.backyard_person_occupancy":                "nest_backyard_raw",
+	"event.driveway_motion":                                  "nest_driveway_raw",
+	"binary_sensor.driveway_person_occupancy":                "nest_driveway_raw",
+	"event.kitchen_motion":                                   "nest_kitchen_raw",
+	"binary_sensor.kitchen_person_occupancy":                 "nest_kitchen_raw",
+	"event.baby_room_camera_motion":                          "nest_baby_room_raw",
+	"binary_sensor.baby_room_person_occupancy":               "nest_baby_room_raw",
+	"switch.quickbars_nest_backyard_person_fallback":         "nest_backyard_raw",
+	"binary_sensor.quickbars_nest_backyard_person_fallback":  "nest_backyard_raw",
+	"switch.quickbars_nest_front_door_person_fallback":       "nest_front_door_raw",
+	"binary_sensor.quickbars_nest_front_door_person_fallback": "nest_front_door_raw",
+	"switch.quickbars_nest_front_door_chime_fallback":        "nest_front_door_raw",
+	"binary_sensor.quickbars_nest_front_door_chime_fallback": "nest_front_door_raw",
+	"switch.quickbars_nest_garage_person_fallback":           "nest_garage_raw",
+	"binary_sensor.quickbars_nest_garage_person_fallback":    "nest_garage_raw",
+	"switch.quickbars_nest_garage_chime_fallback":            "nest_garage_raw",
+	"binary_sensor.quickbars_nest_garage_chime_fallback":     "nest_garage_raw",
+	"switch.quickbars_nest_driveway_person_fallback":         "nest_driveway_raw",
+	"binary_sensor.quickbars_nest_driveway_person_fallback":  "nest_driveway_raw",
 }
 
 // NestStreamForStateChange inspects a Home Assistant state transition against an exact allowlist
@@ -211,7 +223,7 @@ func NestStreamForStateChange(entityID, newState, oldState string) string {
 	os := strings.ToLower(strings.TrimSpace(oldState))
 
 	switch {
-	case strings.HasPrefix(id, "binary_sensor."):
+	case strings.HasPrefix(id, "binary_sensor."), strings.HasPrefix(id, "switch."):
 		if ns != "on" || os == "on" {
 			return ""
 		}

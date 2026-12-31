@@ -937,8 +937,12 @@ actions:
                    or (as_timestamp(now()) - as_timestamp(trigger.from_state.last_changed, 0)) >= (cooldown_sec | int) }}
               {% else %}
                 {{ (trigger.to_state is defined
-                    and trigger.to_state.attributes.event_type is defined
-                    and trigger.to_state.attributes.event_type in ['camera_person', 'doorbell_chime', 'ring'])
+                    and (
+                      (trigger.to_state.attributes.event_type is defined
+                       and trigger.to_state.attributes.event_type in ['camera_person', 'camera_face', 'doorbell_chime', 'ring'])
+                      or ('person' in (trigger.to_state.attributes.all_event_types | default([], true)))
+                      or ('doorbell' in (trigger.to_state.attributes.all_event_types | default([], true)))
+                    ))
                    or ('chime' in trigger.entity_id) }}
               {% endif %}
         sequence:
@@ -967,13 +971,25 @@ actions:
               duplicate_physical_recent: >
                 {%- set ns = namespace(dup=false) -%}
                 {%- if (dedup_sec | int) > 0 -%}
+                  {%- set ev_window = [dedup_sec | int, 15] | max -%}
                   {%- for entity, info in cam_map.items() if entity != trig_ent -%}
                     {%- set same_feed = (selected_cam | length > 0 and info.get('camera', '') == selected_cam)
                                         or (selected_rtsp | length > 0 and info.get('rtsp', '') == selected_rtsp) -%}
                     {%- if same_feed -%}
                       {%- set s = states[entity] -%}
-                      {%- if s and (s.state == 'on') and ((as_timestamp(now()) - as_timestamp(s.last_changed, 0)) < (dedup_sec | int)) -%}
-                        {%- set ns.dup = true -%}
+                      {%- if s -%}
+                        {%- if entity.startswith('event.') -%}
+                          {%- set ev_ts = as_timestamp(s.state, 0) -%}
+                          {%- set ev_t = s.attributes.get('event_type', '') -%}
+                          {%- set all_t = s.attributes.get('all_event_types', []) or [] -%}
+                          {%- set relevant_ev = (ev_t in ['camera_person', 'camera_face', 'doorbell_chime', 'ring'])
+                                                or ('person' in all_t) or ('doorbell' in all_t) -%}
+                          {%- if relevant_ev and ev_ts > 0 and ((as_timestamp(now()) - ev_ts) >= 0) and ((as_timestamp(now()) - ev_ts) < ev_window) -%}
+                            {%- set ns.dup = true -%}
+                          {%- endif -%}
+                        {%- elif (s.state == 'on') and ((as_timestamp(now()) - as_timestamp(s.last_changed, 0)) < ev_window) -%}
+                          {%- set ns.dup = true -%}
+                        {%- endif -%}
                       {%- endif -%}
                     {%- endif -%}
                   {%- endfor -%}

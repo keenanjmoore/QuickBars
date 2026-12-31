@@ -1,0 +1,83 @@
+# Google Home Script Editor YAML (Way 2 Fallback for QuickBars Smart TV Suite)
+#
+# Paste into https://home.google.com/automations -> + Add new
+# Prerequisites:
+#   1. Pair the Home-Assistant-Matter-Hub bridge "QuickBars Nest Fallback" (port 5542)
+#      in the Google Home mobile app (Devices -> + Add -> Matter-enabled device).
+#   2. After pasting in Script Editor, verify autocomplete names match your exact
+#      Google Home <Device Name - Room Name> entries (especially if you placed the
+#      6 fallback switches in a specific room during commissioning).
+#
+# Reference docs:
+#   - https://developers.home.google.com/automations/schema/reference/standard/automation
+#   - https://developers.home.google.com/automations/schema/reference/entity/sht_device/person_detection_event
+#   - https://developers.home.google.com/automations/schema/reference/entity/sht_device/doorbell_press_event
+#   - https://developers.home.google.com/automations/schema/reference/standard/action
+
+metadata:
+  name: QuickBars Nest Fallback Triggers
+  description: >
+    Triggers Home Assistant QuickBars Matter fallback switches when Nest cameras detect
+    a person or doorbell press. HA waits 3s for Way 1 (SDM Pub/Sub) before launching PiP
+    while kjm_quickbars_fleetd v1.9.4 pre-warms streams immediately at T=0s.
+
+automations:
+  - name: Backyard Nest Person -> HA Fallback
+    starters:
+      - type: device.event.PersonDetection
+        device: Backyard - Backyard
+    actions:
+      - type: device.command.OnOff
+        devices:
+          - Backyard Nest Person Fallback
+        on: true
+
+  - name: Front Door Nest Person -> HA Fallback
+    starters:
+      - type: device.event.PersonDetection
+        device: Front Door camera - Front Door
+    actions:
+      - type: device.command.OnOff
+        devices:
+          - Front Door Nest Person Fallback
+        on: true
+
+  - name: Front Door Nest Doorbell -> HA Fallback
+    starters:
+      - type: device.event.DoorbellPress
+        device: Front Door camera - Front Door
+    actions:
+      - type: device.command.OnOff
+        devices:
+          - Front Door Nest Chime Fallback
+        on: true
+
+  - name: Garage Nest Person -> HA Fallback
+    starters:
+      - type: device.event.PersonDetection
+        device: Garage - Garage
+    actions:
+      - type: device.command.OnOff
+        devices:
+          - Garage Nest Person Fallback
+        on: true
+
+  - name: Garage Nest Doorbell -> HA Fallback
+    starters:
+      - type: device.event.DoorbellPress
+        device: Garage - Garage
+    actions:
+      - type: device.command.OnOff
+        devices:
+          - Garage Nest Chime Fallback
+        on: true
+
+  - name: Driveway Nest Person -> HA Fallback
+    starters:
+      - type: device.event.PersonDetection
+        device: Driveway - Driveway
+    actions:
+      - type: device.command.OnOff
+        devices:
+          - Driveway Nest Person Fallback
+        on: true
