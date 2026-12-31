@@ -256,10 +256,11 @@ object BackgroundHaConnectionManager : HomeAssistantListener {
 
             val c = HomeAssistantClient(url, token, this, appCtx, useEntitySubscription = true)
             try {
+                val scopeActive = currentCoroutineContext().isActive
                 val shouldConnect: Boolean
                 val prevClient: HomeAssistantClient?
                 synchronized(lifecycleLock) {
-                    if (!running || !currentCoroutineContext().isActive) {
+                    if (!running || !scopeActive) {
                         shouldConnect = false
                         prevClient = null
                     } else {
