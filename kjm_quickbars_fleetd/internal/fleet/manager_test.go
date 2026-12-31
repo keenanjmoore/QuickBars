@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/keenanjmoore/QuickBars/kjm_quickbars_fleetd/internal/ha"
 )
 
 func TestSelectAppApkAsset(t *testing.T) {
